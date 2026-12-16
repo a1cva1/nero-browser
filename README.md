@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="NERO Browser" width="520">
+</p>
+
 # NERO Browser
 
 A tiny, fast Android browser in the spirit of Via Browser: the phone's own
