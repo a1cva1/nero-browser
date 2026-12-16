@@ -1,0 +1,71 @@
+name: Bootstrap NERO Browser
+
+on:
+  push:
+    paths: ['nero-source.zip']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract source and commit it
+        run: |
+          set -e
+          if [ -f nero-source.zip ]; then
+            unzip -o nero-source.zip
+            rm nero-source.zip .github/workflows/bootstrap.yml
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "NERO Browser v1.0 - complete lightweight Android browser [skip ci]"
+            git push
+          fi
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+      - name: Prepare signing key
+        run: |
+          set -e
+          mkdir -p signing
+          if [ -f signing/nero.keystore.b64 ]; then
+            base64 -d signing/nero.keystore.b64 > signing/nero.keystore
+          else
+            keytool -genkeypair -v -keystore signing/nero.keystore -alias nero -keyalg RSA -keysize 2048 -validity 10000 -storepass nero-browser -keypass nero-browser -dname "CN=NERO Browser, O=NERO, C=BD"
+            base64 -w0 signing/nero.keystore > signing/nero.keystore.b64
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add signing/nero.keystore.b64
+            git commit -m "Add signing key [skip ci]"
+            git push
+          fi
+      - name: Build release APK
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/signing/nero.keystore
+          KEYSTORE_PASSWORD: nero-browser
+          KEY_ALIAS: nero
+          KEY_PASSWORD: nero-browser
+        run: gradle assembleRelease --stacktrace
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          cp app/build/outputs/apk/release/app-release.apk NERO-Browser.apk
+          ls -lh NERO-Browser.apk
+          TAG="v1.0.${{ github.run_number }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" NERO-Browser.apk --clobber
+          else
+            gh release create "$TAG" NERO-Browser.apk --title "NERO Browser v1.0.${{ github.run_number }}" --notes "NERO Browser. Direct APK install, no zip."
+          fi
