@@ -2,10 +2,10 @@ plugins {
     id 'com.android.application'
 }
 
-def keystorePath = System.getenv("KEYSTORE_PATH")
-def keystorePassword = System.getenv("KEYSTORE_PASSWORD") ?: "nero-browser"
-def keyAlias = System.getenv("KEY_ALIAS") ?: "nero"
-def keyPassword = System.getenv("KEY_PASSWORD") ?: "nero-browser"
+def ksPath = System.getenv("KEYSTORE_PATH")
+def ksStorePassword = System.getenv("KEYSTORE_PASSWORD") ?: "nero-browser"
+def ksAlias = System.getenv("KEY_ALIAS") ?: "nero"
+def ksKeyPassword = System.getenv("KEY_PASSWORD") ?: "nero-browser"
 
 android {
     namespace 'com.nero.browser'
@@ -19,13 +19,13 @@ android {
         versionName "1.0"
     }
 
-    if (keystorePath) {
+    if (ksPath) {
         signingConfigs {
             release {
-                storeFile file(keystorePath)
-                storePassword keystorePassword
-                keyAlias keyAlias
-                keyPassword keyPassword
+                storeFile file(ksPath)
+                storePassword ksStorePassword
+                keyAlias ksAlias
+                keyPassword ksKeyPassword
             }
         }
     }
@@ -34,7 +34,7 @@ android {
         release {
             minifyEnabled false
             shrinkResources false
-            if (keystorePath) {
+            if (ksPath) {
                 signingConfig signingConfigs.release
             }
         }
