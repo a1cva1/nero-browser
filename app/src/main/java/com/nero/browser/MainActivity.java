@@ -128,8 +128,9 @@ public class MainActivity extends Activity {
     private ScrollView tabOverviewScroll;
     private TextView tabNormalSegment;
     private TextView tabIncognitoSegment;
-    private LinearLayout tabNewPill;
-    private LinearLayout tabRestorePill;
+    private ImageButton tabNewButton;
+    private ImageButton tabRestoreButton;
+    private ImageButton tabCloseButton;
     private boolean overviewIncognito = false;
     private final Set<String> faviconDownloads = new HashSet<>();
 
@@ -465,26 +466,18 @@ public class MainActivity extends Activity {
         body.setPadding(dp(24), dp(12), dp(24), dp(32));
         scroll.addView(body);
 
-        // Logo image: NERO wordmark (globe as the O) + BROWSER, black on
-        // white. One centered image so it always sits straight.
+        // Logo: globe icon only, no name text, black on white.
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.logo);
         logo.setAdjustViewBounds(false);
         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         logo.setContentDescription("NERO Browser");
-        // True 1:1 square box for the 1:1 logo image: never zoomed/cropped.
+        // True 1:1 square box for the 1:1 icon: never zoomed/cropped.
         LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(
-                dp(220), dp(220));
+                dp(180), dp(180));
         logoParams.gravity = Gravity.CENTER_HORIZONTAL;
+        logoParams.setMargins(0, 0, 0, dp(24));
         body.addView(logo, logoParams);
-
-        TextView tagline = new TextView(this);
-        tagline.setText("Fast, light, private");
-        tagline.setTextSize(12);
-        tagline.setTextColor(Color.GRAY);
-        tagline.setGravity(Gravity.CENTER);
-        tagline.setPadding(0, dp(2), 0, dp(28));
-        body.addView(tagline);
 
         LinearLayout searchRow = new LinearLayout(this);
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1499,14 +1492,6 @@ public class MainActivity extends Activity {
         handleParams.setMargins(0, 0, 0, dp(12));
         root.addView(handle, handleParams);
 
-        TextView heading = new TextView(this);
-        heading.setText(tab != null && tab.incognito ? "Menu - Incognito" : "Menu");
-        heading.setTextSize(17);
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
-        heading.setTextColor(Color.BLACK);
-        heading.setPadding(dp(6), 0, 0, dp(10));
-        root.addView(heading);
-
         List<MenuEntry> items = new ArrayList<>();
         items.add(new MenuEntry(R.drawable.ic_plus, "New tab", null,
                 () -> openInNewTab(null, false)));
@@ -1642,11 +1627,46 @@ public class MainActivity extends Activity {
         tabOverviewRoot = new LinearLayout(this);
         tabOverviewRoot.setOrientation(LinearLayout.VERTICAL);
 
+        // Top icon bar: close on the left, restore and new tab on the
+        // right. Icons only, no text labels, like a normal browser.
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(8), dp(6), dp(8), dp(2));
+        tabCloseButton = iconButton(R.drawable.ic_close, "Close");
+        tabCloseButton.setOnClickListener(v -> dialog.dismiss());
+        topBar.addView(tabCloseButton, new LinearLayout.LayoutParams(
+                dp(44), dp(44)));
+        View spacer = new View(this);
+        topBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        tabRestoreButton = iconButton(R.drawable.ic_restore,
+                "Restore closed tab");
+        tabRestoreButton.setOnClickListener(v -> {
+            if (closedTabs.isEmpty()) {
+                Toast.makeText(this, "No closed tab", Toast.LENGTH_SHORT).show();
+            } else {
+                dialog.dismiss();
+                restoreClosedTab();
+            }
+        });
+        topBar.addView(tabRestoreButton, new LinearLayout.LayoutParams(
+                dp(44), dp(44)));
+        tabNewButton = iconButton(R.drawable.ic_plus, "New tab");
+        tabNewButton.setOnClickListener(v -> {
+            dialog.dismiss();
+            openInNewTab(null, overviewIncognito);
+        });
+        LinearLayout.LayoutParams newParams = new LinearLayout.LayoutParams(
+                dp(44), dp(44));
+        newParams.setMargins(dp(4), 0, 0, 0);
+        topBar.addView(tabNewButton, newParams);
+        tabOverviewRoot.addView(topBar);
+
         // Segmented control: Normal | Incognito
         LinearLayout segmentWrap = new LinearLayout(this);
         segmentWrap.setOrientation(LinearLayout.HORIZONTAL);
         segmentWrap.setGravity(Gravity.CENTER_VERTICAL);
-        segmentWrap.setPadding(dp(16), dp(14), dp(16), dp(4));
+        segmentWrap.setPadding(dp(16), dp(6), dp(16), dp(8));
         LinearLayout segment = new LinearLayout(this);
         segment.setOrientation(LinearLayout.HORIZONTAL);
         GradientDrawable segmentBg = new GradientDrawable();
@@ -1672,39 +1692,6 @@ public class MainActivity extends Activity {
         segmentWrap.addView(segment, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         tabOverviewRoot.addView(segmentWrap);
-
-        // Header actions: Restore | New | Close, as icon+label pills.
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(16), dp(8), dp(16), dp(10));
-        tabRestorePill = pillButton(R.drawable.ic_restore, "Restore");
-        tabRestorePill.setOnClickListener(v -> {
-            if (closedTabs.isEmpty()) {
-                Toast.makeText(this, "No closed tab", Toast.LENGTH_SHORT).show();
-            } else {
-                dialog.dismiss();
-                restoreClosedTab();
-            }
-        });
-        header.addView(tabRestorePill);
-        View spacer = new View(this);
-        header.addView(spacer, new LinearLayout.LayoutParams(
-                0, 1, 1f));
-        tabNewPill = pillButton(R.drawable.ic_plus, "New tab");
-        tabNewPill.setOnClickListener(v -> {
-            dialog.dismiss();
-            openInNewTab(null, overviewIncognito);
-        });
-        header.addView(tabNewPill);
-        LinearLayout closePill = pillButton(R.drawable.ic_close, "Close");
-        closePill.setOnClickListener(v -> dialog.dismiss());
-        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        closeParams.setMargins(dp(8), 0, 0, 0);
-        header.addView(closePill, closeParams);
-        tabOverviewRoot.addView(header);
 
         tabOverviewScroll = new ScrollView(this);
         tabOverviewGrid = new GridLayout(this);
@@ -1751,53 +1738,6 @@ public class MainActivity extends Activity {
         button.setBackground(bg);
     }
 
-    /** Clean icon+label pill button used in the tab overview header. */
-    private LinearLayout pillButton(int icon, String label) {
-        LinearLayout pill = new LinearLayout(this);
-        pill.setOrientation(LinearLayout.HORIZONTAL);
-        pill.setGravity(Gravity.CENTER);
-        pill.setPadding(dp(14), dp(9), dp(14), dp(9));
-        ImageView image = new ImageView(this);
-        image.setImageResource(icon);
-        image.setTag("pillIcon");
-        pill.addView(image, new LinearLayout.LayoutParams(dp(17), dp(17)));
-        TextView text = new TextView(this);
-        text.setText(label);
-        text.setTextSize(13);
-        text.setTypeface(Typeface.DEFAULT_BOLD);
-        text.setPadding(dp(7), 0, 0, 0);
-        text.setTag("pillLabel");
-        pill.addView(text);
-        return pill;
-    }
-
-    private void stylePill(LinearLayout pill, boolean darkTheme,
-                           boolean primary, String label) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setCornerRadius(dp(999));
-        int fg;
-        if (primary) {
-            bg.setColor(darkTheme ? Color.WHITE : Color.BLACK);
-            fg = darkTheme ? Color.BLACK : Color.WHITE;
-        } else {
-            bg.setColor(darkTheme
-                    ? Color.rgb(55, 65, 81) : Color.rgb(243, 244, 246));
-            fg = darkTheme ? Color.WHITE : Color.BLACK;
-        }
-        pill.setBackground(bg);
-        for (int i = 0; i < pill.getChildCount(); i++) {
-            View child = pill.getChildAt(i);
-            if (child instanceof ImageView) {
-                ((ImageView) child).setColorFilter(fg);
-            } else if (child instanceof TextView) {
-                TextView text = (TextView) child;
-                text.setTextColor(fg);
-                if (label != null) text.setText(label);
-            }
-        }
-    }
-
     private int countTabs(boolean incognito) {
         int count = 0;
         for (Tab tab : tabs) if (tab.incognito == incognito) count++;
@@ -1814,14 +1754,28 @@ public class MainActivity extends Activity {
                 "Normal (" + countTabs(false) + ")");
         styleSegment(tabIncognitoSegment, dark, dark,
                 "Incognito (" + countTabs(true) + ")");
-        stylePill(tabRestorePill, dark, false, "Restore");
-        tabRestorePill.setVisibility(
+        // Top icon bar follows the section theme; icons only.
+        int iconColor = dark ? Color.WHITE : Color.BLACK;
+        tabCloseButton.setColorFilter(iconColor);
+        tabRestoreButton.setColorFilter(iconColor);
+        tabRestoreButton.setVisibility(
                 closedTabs.isEmpty() ? View.GONE : View.VISIBLE);
-        stylePill(tabNewPill, dark, true,
-                dark ? "New incognito" : "New tab");
-        // Close pill is the last header child after Restore/spacer/New.
-        LinearLayout header = (LinearLayout) tabOverviewRoot.getChildAt(1);
-        stylePill((LinearLayout) header.getChildAt(3), dark, false, "Close");
+        GradientDrawable newBg = new GradientDrawable();
+        newBg.setShape(GradientDrawable.OVAL);
+        newBg.setColor(dark ? Color.WHITE : Color.BLACK);
+        tabNewButton.setBackground(newBg);
+        tabNewButton.setColorFilter(dark ? Color.BLACK : Color.WHITE);
+        tabNewButton.setContentDescription(
+                dark ? "New incognito tab" : "New tab");
+        // Segment track darkens with the incognito section.
+        LinearLayout segmentWrap =
+                (LinearLayout) tabOverviewRoot.getChildAt(1);
+        GradientDrawable segmentBg = new GradientDrawable();
+        segmentBg.setShape(GradientDrawable.RECTANGLE);
+        segmentBg.setCornerRadius(dp(999));
+        segmentBg.setColor(dark
+                ? Color.rgb(31, 41, 55) : Color.rgb(229, 231, 235));
+        segmentWrap.getChildAt(0).setBackground(segmentBg);
 
         tabOverviewGrid.removeAllViews();
         boolean any = false;
@@ -1834,9 +1788,7 @@ public class MainActivity extends Activity {
         }
         if (!any) {
             TextView empty = new TextView(this);
-            empty.setText(dark
-                    ? "No incognito tabs. Tap New incognito to open one."
-                    : "No normal tabs.");
+            empty.setText(dark ? "No incognito tabs." : "No normal tabs.");
             empty.setTextSize(14);
             empty.setGravity(Gravity.CENTER);
             empty.setTextColor(dark

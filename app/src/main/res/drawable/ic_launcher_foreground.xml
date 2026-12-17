@@ -1,16 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive icon foreground (108dp canvas, safe zone is the center 66dp,
-     i.e. roughly 21..87). Filled bold N plus a globe, both black, centered
-     as one group (x 26..87, y 34..74) so nothing is clipped by masks. -->
+<!-- Adaptive icon: modern black rounded square, white N, small dot.
+     Safe zone is the center 66dp (roughly 21..87); the square sits at
+     24..84 so masks do not clip it badly. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Bold filled N -->
-    <path android:pathData="M26,74 V34 h8 l12,24 V34 h8 v40 h-8 L34,50 v24 Z"
-        android:fillColor="#000000"/>
-    <!-- Globe: circle, equator, latitudes, meridian -->
-    <path android:pathData="M71,38 a16,16 0 1,0 0,32 a16,16 0 1,0 0,-32 M55,54 h32 M57.8,45 h26.4 M57.8,63 h26.4 M71,38 c5.7,4.6 8,10 8,16 s-2.3,11.4 -8,16 c-5.7,-4.6 -8,-10 -8,-16 s2.3,-11.4 8,-16"
-        android:strokeColor="#000000" android:strokeWidth="4"
-        android:strokeLineCap="round" android:strokeLineJoin="round"
-        android:fillColor="#00000000"/>
+    <path android:pathData="M33,24 h42 a9,9 0 0 1 9,9 v42 a9,9 0 0 1 -9,9 h-42 a9,9 0 0 1 -9,-9 v-42 a9,9 0 0 1 9,-9 Z"
+        android:fillColor="#0A0A0A"/>
+    <path android:pathData="M38,72 V38 h7.5 L60,60 V38 h8 v34 h-7.5 L46,50 v22 Z"
+        android:fillColor="#FFFFFF"/>
+    <path android:pathData="M74,34 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0"
+        android:fillColor="#FFFFFF"/>
 </vector>
