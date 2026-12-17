@@ -30,6 +30,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
@@ -71,9 +72,12 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Set;
 import java.util.List;
 
@@ -717,6 +721,11 @@ public class MainActivity extends Activity {
     /** Downloads https://<host>/favicon.ico once, caches it as PNG, then
      *  refreshes the home grid. No third-party favicon service is used. */
     private void downloadFavicon(String host, String pageUrl) {
+        downloadFavicon(host, pageUrl, null);
+    }
+
+    private void downloadFavicon(String host, String pageUrl,
+                                 Runnable onDownloaded) {
         synchronized (faviconDownloads) {
             if (faviconDownloads.contains(host)) return;
             faviconDownloads.add(host);
@@ -749,6 +758,7 @@ public class MainActivity extends Activity {
                             && homeScroll.getVisibility() == View.VISIBLE) {
                         refreshHome();
                     }
+                    if (onDownloaded != null) onDownloaded.run();
                 }
             });
         }).start();
@@ -967,6 +977,12 @@ public class MainActivity extends Activity {
             tab.preview.recycle();
             tab.preview = null;
         }
+        // A home tab must not keep the last site's favicon (it showed a
+        // stale Google "G" on Home cards).
+        if (tab.favicon != null) {
+            tab.favicon.recycle();
+            tab.favicon = null;
+        }
         if (tab.web != null) {
             content.removeView(tab.web);
             tab.web.destroy();
@@ -985,6 +1001,18 @@ public class MainActivity extends Activity {
             showHome(tab);
             return;
         }
+        // Navigating to a different host: drop the old site's favicon and
+        // preview so the tab card never shows stale branding.
+        if (!hostOfUrl(url).equals(hostOfUrl(tab.url))) {
+            if (tab.favicon != null) {
+                tab.favicon.recycle();
+                tab.favicon = null;
+            }
+            if (tab.preview != null) {
+                tab.preview.recycle();
+                tab.preview = null;
+            }
+        }
         tab.home = false;
         tab.url = url;
         tab.noHistory = false;
@@ -1002,23 +1030,72 @@ public class MainActivity extends Activity {
         updateChrome();
     }
 
+    /** Address-bar resolution, like a real browser: a typed host loads
+     *  directly, anything else is a search and the address bar then shows
+     *  the search-engine URL (tab.url is set to the returned URL). Queries
+     *  like "site:blogger.com", single words and sentences must search,
+     *  never be forced into an https:// redirect. */
     private String normalizeInput(String text) {
         String input = text.trim();
         if (input.isEmpty()) return HOME_URL;
         if (HOME_URL.equals(input)) return HOME_URL;
-        String lower = input.toLowerCase();
+        String lower = input.toLowerCase(Locale.ROOT);
         if (lower.startsWith("http://") || lower.startsWith("https://")
                 || lower.startsWith("about:") || lower.startsWith("data:")
                 || lower.startsWith("view-source:")
                 || lower.startsWith("file:")) {
             return input;
         }
-        boolean looksLikeHost = !input.contains(" ")
-                && input.contains(".")
-                && !input.startsWith(".")
-                && !input.endsWith(".");
-        if (looksLikeHost) return "https://" + input;
+        if (looksLikeHost(input)) return "https://" + input;
         return Store.searchUrl(this, input);
+    }
+
+    /** True only for a real host: domain with a letter TLD, localhost, or
+     *  an IPv4 address, each with optional port/path/query/fragment. Any
+     *  whitespace, a search operator colon ("site:..."), an "@", or a
+     *  single word means it is a search, not a host. */
+    private boolean looksLikeHost(String input) {
+        for (int i = 0; i < input.length(); i++) {
+            if (Character.isWhitespace(input.charAt(i))) return false;
+        }
+        // Split off path/query/fragment; what remains is host[:port].
+        int cut = input.length();
+        for (char c : new char[]{'/', '?', '#'}) {
+            int at = input.indexOf(c);
+            if (at >= 0 && at < cut) cut = at;
+        }
+        String hostPort = input.substring(0, cut);
+        if (hostPort.isEmpty() || hostPort.contains("@")) return false;
+        String host = hostPort;
+        int colon = hostPort.lastIndexOf(':');
+        if (colon >= 0) {
+            // Only a numeric port may follow a colon; "site:blogger.com"
+            // and friends are searches.
+            String port = hostPort.substring(colon + 1);
+            if (port.isEmpty() || !port.matches("[0-9]{1,5}")) return false;
+            host = hostPort.substring(0, colon);
+        }
+        if (host.isEmpty()) return false;
+        String lowerHost = host.toLowerCase(Locale.ROOT);
+        if (lowerHost.equals("localhost")) return true;
+        if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+        // IPv4 address.
+        if (host.matches("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+")) {
+            for (String octet : host.split("\\.")) {
+                try {
+                    if (Integer.parseInt(octet) > 255) return false;
+                } catch (NumberFormatException e) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        // Domain: dot-separated labels, last label a TLD of 2+ letters
+        // (punycode xn-- labels also pass the label pattern).
+        return host.toLowerCase(Locale.ROOT).matches(
+                "[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+                        + "(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*"
+                        + "\\.[a-z]{2,}");
     }
 
     private void updateChrome() {
@@ -1474,8 +1551,8 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable rootBg = new GradientDrawable();
         rootBg.setShape(GradientDrawable.RECTANGLE);
-        rootBg.setCornerRadii(new float[]{
-                dp(24), dp(24), dp(24), dp(24), 0, 0, 0, 0});
+        // Floating sheet above the bottom bar: all corners rounded.
+        rootBg.setCornerRadius(dp(24));
         rootBg.setColor(Color.WHITE);
         root.setBackground(rootBg);
         root.setPadding(dp(14), dp(10), dp(14), dp(18));
@@ -1542,17 +1619,36 @@ public class MainActivity extends Activity {
         for (MenuEntry item : items) {
             grid.addView(menuCell(item, dialog), menuCellParams());
         }
-        ScrollView scroll = new ScrollView(this);
+        // Cap the sheet at ~75% of the screen height; scroll inside.
+        final int maxSheetHeight = (int) (getResources()
+                .getDisplayMetrics().heightPixels * 0.75f);
+        ScrollView scroll = new ScrollView(this) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int capped = MeasureSpec.makeMeasureSpec(
+                        maxSheetHeight, MeasureSpec.AT_MOST);
+                super.onMeasure(widthSpec, capped);
+            }
+        };
         scroll.addView(grid);
         root.addView(scroll);
 
         dialog.setContentView(root);
+        dialog.setCanceledOnTouchOutside(true);
         Window window = dialog.getWindow();
         if (window != null) {
-            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+            int screenWidth = getResources().getDisplayMetrics().widthPixels;
+            window.setLayout(screenWidth - dp(16),
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            window.setGravity(Gravity.BOTTOM);
+            window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            // Float above the bottom bar instead of covering it.
+            WindowManager.LayoutParams attrs = window.getAttributes();
+            attrs.y = dp(72);
+            attrs.dimAmount = 0.35f;
+            window.setAttributes(attrs);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setWindowAnimations(R.style.BottomSheetAnimation);
         }
         dialog.show();
     }
@@ -1779,12 +1875,15 @@ public class MainActivity extends Activity {
 
         tabOverviewGrid.removeAllViews();
         boolean any = false;
+        int slot = 0;
         for (int i = 0; i < tabs.size(); i++) {
             Tab tab = tabs.get(i);
             if (tab.incognito != overviewIncognito) continue;
             any = true;
+            // Explicit row/column so cards can never drift or overlap.
             tabOverviewGrid.addView(tabCard(tab, i == current, dark),
-                    tabCardParams());
+                    tabCardParams(slot / 2, slot % 2));
+            slot++;
         }
         if (!any) {
             TextView empty = new TextView(this);
@@ -1801,13 +1900,18 @@ public class MainActivity extends Activity {
         }
     }
 
-    private GridLayout.LayoutParams tabCardParams() {
+    private int tabCardWidth() {
         int screenWidth = getResources().getDisplayMetrics().widthPixels;
-        int cardWidth = (screenWidth - dp(20) - dp(24)) / 2;
-        int cardHeight = cardWidth * 16 / 9;
+        return (screenWidth - dp(20) - dp(24)) / 2;
+    }
+
+    private GridLayout.LayoutParams tabCardParams(int row, int column) {
+        int cardWidth = tabCardWidth();
         GridLayout.LayoutParams params = new GridLayout.LayoutParams();
+        params.rowSpec = GridLayout.spec(row);
+        params.columnSpec = GridLayout.spec(column);
         params.width = cardWidth;
-        params.height = cardHeight;
+        params.height = cardWidth * 16 / 9;
         params.setMargins(dp(6), dp(6), dp(6), dp(6));
         return params;
     }
@@ -1825,6 +1929,14 @@ public class MainActivity extends Activity {
                                 : Color.rgb(229, 231, 235)));
         card.setBackground(bg);
         card.setClipToOutline(true);
+        // Fixed 9:16 box with explicit pixel heights for both parts.
+        // Weight-based sizing collapsed home cards to just the title bar
+        // and let the preview float outside the card.
+        int cardWidth = tabCardWidth();
+        int cardHeight = cardWidth * 16 / 9;
+        int topBarHeight = dp(42);
+        card.setMinimumWidth(cardWidth);
+        card.setMinimumHeight(cardHeight);
         int mainColor = dark ? Color.WHITE : Color.BLACK;
         int subColor = dark ? Color.rgb(209, 213, 219)
                 : Color.rgb(107, 114, 128);
@@ -1836,11 +1948,12 @@ public class MainActivity extends Activity {
         topRow.setPadding(dp(10), dp(8), dp(4), dp(8));
         ImageView favicon = new ImageView(this);
         favicon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        if (tab.favicon != null && !tab.favicon.isRecycled()) {
-            favicon.setImageBitmap(tab.favicon);
-        } else if (tab.home) {
+        if (tab.home) {
+            // Home always uses the home icon, never a stale site favicon.
             favicon.setImageResource(R.drawable.ic_home);
             if (dark) favicon.setColorFilter(Color.WHITE);
+        } else if (tab.favicon != null && !tab.favicon.isRecycled()) {
+            favicon.setImageBitmap(tab.favicon);
         } else {
             favicon.setImageResource(R.drawable.ic_globe);
             if (dark) favicon.setColorFilter(Color.WHITE);
@@ -1865,38 +1978,59 @@ public class MainActivity extends Activity {
             rebuildTabOverview();
         });
         topRow.addView(close, new LinearLayout.LayoutParams(dp(34), dp(34)));
-        card.addView(topRow);
+        card.addView(topRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, topBarHeight));
 
-        // Site preview filling the rest of the 9:16 card.
+        // Site preview filling the rest of the 9:16 card, clipped inside
+        // it. Explicit height: card height minus the title bar.
+        int previewHeight = cardHeight - topBarHeight;
         FrameLayout previewWrap = new FrameLayout(this);
+        previewWrap.setClipChildren(true);
         GradientDrawable previewBg = new GradientDrawable();
         previewBg.setShape(GradientDrawable.RECTANGLE);
-        previewBg.setColor(dark ? Color.rgb(17, 24, 39)
-                : Color.rgb(243, 244, 246));
+        // Home preview is white filling the whole area (dark in the
+        // incognito section), never a floating white square.
+        previewBg.setColor(tab.home
+                ? (dark ? Color.rgb(17, 24, 39) : Color.WHITE)
+                : (dark ? Color.rgb(17, 24, 39)
+                        : Color.rgb(243, 244, 246)));
         previewWrap.setBackground(previewBg);
         ImageView preview = new ImageView(this);
+        preview.setAdjustViewBounds(false);
         if (tab.home) {
             preview.setImageResource(R.drawable.logo);
             preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            preview.setPadding(dp(18), dp(18), dp(18), dp(18));
+            int iconSize = Math.round(cardWidth * 0.55f);
+            FrameLayout.LayoutParams iconParams =
+                    new FrameLayout.LayoutParams(iconSize, iconSize);
+            iconParams.gravity = Gravity.CENTER;
+            previewWrap.addView(preview, iconParams);
         } else if (tab.preview != null && !tab.preview.isRecycled()) {
             preview.setImageBitmap(tab.preview);
             preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            previewWrap.addView(preview, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
         } else if (tab.favicon != null && !tab.favicon.isRecycled()) {
             preview.setImageBitmap(tab.favicon);
             preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            preview.setPadding(dp(42), dp(42), dp(42), dp(42));
+            int iconSize = Math.round(cardWidth * 0.4f);
+            FrameLayout.LayoutParams iconParams =
+                    new FrameLayout.LayoutParams(iconSize, iconSize);
+            iconParams.gravity = Gravity.CENTER;
+            previewWrap.addView(preview, iconParams);
         } else {
             preview.setImageResource(R.drawable.ic_globe);
             preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            preview.setPadding(dp(48), dp(48), dp(48), dp(48));
             if (dark) preview.setColorFilter(Color.WHITE);
+            int iconSize = Math.round(cardWidth * 0.4f);
+            FrameLayout.LayoutParams iconParams =
+                    new FrameLayout.LayoutParams(iconSize, iconSize);
+            iconParams.gravity = Gravity.CENTER;
+            previewWrap.addView(preview, iconParams);
         }
-        previewWrap.addView(preview, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT));
         card.addView(previewWrap, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+                LinearLayout.LayoutParams.MATCH_PARENT, previewHeight));
 
         card.setOnClickListener(v -> {
             int index = tabs.indexOf(tab);
@@ -2008,76 +2142,204 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "Bookmark added", Toast.LENGTH_SHORT).show();
     }
 
+    /** History page like Chrome: full screen, back + "History" + clear
+     *  all on top, entries grouped by day, favicon in a light circle,
+     *  title over domain, x on the right deletes one entry. */
     private void showHistory() {
-        List<Store.Item> all = Store.history(this);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        EditText search = new EditText(this);
-        search.setHint("Search history");
-        search.setSingleLine(true);
-        body.addView(search);
-        ListView list = new ListView(this);
-        body.addView(list, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(380)));
-        List<Store.Item> shown = new ArrayList<>(all);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_list_item_1, historyLabels(shown));
-        list.setAdapter(adapter);
-        search.addTextChangedListener(new android.text.TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-            }
+        Dialog dialog = new Dialog(this,
+                android.R.style.Theme_Material_Light_NoActionBar);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.WHITE);
 
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-                String query = s.toString().toLowerCase();
-                shown.clear();
-                for (Store.Item item : all) {
-                    if (item.title.toLowerCase().contains(query)
-                            || item.url.toLowerCase().contains(query)) {
-                        shown.add(item);
-                    }
-                }
-                adapter.clear();
-                adapter.addAll(historyLabels(shown));
-                adapter.notifyDataSetChanged();
-            }
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(6), dp(8), dp(6), dp(8));
+        ImageButton back = iconButton(R.drawable.ic_back, "Back");
+        back.setOnClickListener(v -> dialog.dismiss());
+        topBar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        TextView heading = new TextView(this);
+        heading.setText("History");
+        heading.setTextSize(20);
+        heading.setTextColor(Color.rgb(17, 17, 17));
+        heading.setPadding(dp(8), 0, 0, 0);
+        topBar.addView(heading, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        ImageButton clearAll = iconButton(R.drawable.ic_trash, "Clear all history");
+        clearAll.setOnClickListener(v -> {
+            if (Store.history(this).isEmpty()) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("Clear history?")
+                    .setMessage("All browsing history will be deleted.")
+                    .setPositiveButton("Clear", (d, which) -> {
+                        Store.clearHistory(this);
+                        Toast.makeText(this, "History cleared",
+                                Toast.LENGTH_SHORT).show();
+                        dialog.dismiss();
+                        showHistory();
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+        });
+        topBar.addView(clearAll, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        root.addView(topBar);
 
-            @Override
-            public void afterTextChanged(android.text.Editable s) {
-            }
-        });
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("History")
-                .setView(body)
-                .setPositiveButton("Clear all", (d, which) -> {
-                    Store.clearHistory(this);
-                    Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("Close", null)
-                .create();
-        list.setOnItemClickListener((parent, view, position, id) -> {
-            dialog.dismiss();
-            loadInCurrentTab(shown.get(position).url);
-        });
-        list.setOnItemLongClickListener((parent, view, position, id) -> {
-            Store.Item item = shown.get(position);
-            List<Store.Item> updated = Store.history(this);
-            updated.removeIf(entry -> entry.url.equals(item.url)
-                    && entry.time == item.time);
-            Store.saveHistory(this, updated);
-            dialog.dismiss();
-            showHistory();
-            return true;
-        });
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, dp(4), 0, dp(24));
+        scroll.addView(list);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        buildHistoryList(dialog, list);
+
+        dialog.setContentView(root);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT);
+            window.setBackgroundDrawable(new ColorDrawable(Color.WHITE));
+        }
         dialog.show();
     }
 
-    private List<String> historyLabels(List<Store.Item> items) {
-        List<String> labels = new ArrayList<>();
-        for (Store.Item item : items) labels.add(item.title + "\n" + item.url);
-        if (labels.isEmpty()) labels.add("No history");
-        return labels;
+    private void buildHistoryList(Dialog dialog, LinearLayout list) {
+        list.removeAllViews();
+        List<Store.Item> items = Store.history(this);
+        // Newest first; entries from older versions have time 0 and fall
+        // into the "Earlier" group at the end.
+        items.sort((a, b) -> Long.compare(b.time, a.time));
+        if (items.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No history yet");
+            empty.setTextSize(15);
+            empty.setGravity(Gravity.CENTER);
+            empty.setTextColor(Color.rgb(107, 114, 128));
+            empty.setPadding(dp(24), dp(64), dp(24), dp(24));
+            list.addView(empty);
+            return;
+        }
+        String lastGroup = null;
+        for (Store.Item item : items) {
+            String group = historyGroupLabel(item.time);
+            if (!group.equals(lastGroup)) {
+                lastGroup = group;
+                TextView header = new TextView(this);
+                header.setText(group);
+                header.setTextSize(15);
+                header.setTextColor(Color.rgb(55, 65, 81));
+                header.setPadding(dp(20), dp(22), dp(20), dp(10));
+                list.addView(header);
+            }
+            list.addView(historyRow(dialog, list, item));
+        }
+    }
+
+    private String historyGroupLabel(long time) {
+        if (time <= 0) return "Earlier";
+        Calendar then = Calendar.getInstance();
+        then.setTimeInMillis(time);
+        Calendar today = Calendar.getInstance();
+        SimpleDateFormat format = new SimpleDateFormat("d MMM yyyy", Locale.US);
+        if (sameDay(then, today)) return "Today";
+        Calendar yesterday = Calendar.getInstance();
+        yesterday.add(Calendar.DAY_OF_YEAR, -1);
+        if (sameDay(then, yesterday)) {
+            return "Yesterday - " + format.format(then.getTime());
+        }
+        return format.format(then.getTime());
+    }
+
+    private boolean sameDay(Calendar a, Calendar b) {
+        return a.get(Calendar.YEAR) == b.get(Calendar.YEAR)
+                && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR);
+    }
+
+    private LinearLayout historyRow(Dialog dialog, LinearLayout list,
+                                    Store.Item item) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(20), dp(10), dp(16), dp(10));
+
+        // Site favicon inside a light circle, like Chrome. Real favicon
+        // from cache/download; globe fallback, never a letter.
+        FrameLayout circle = new FrameLayout(this);
+        GradientDrawable circleBg = new GradientDrawable();
+        circleBg.setShape(GradientDrawable.OVAL);
+        circleBg.setColor(Color.rgb(241, 245, 249));
+        circle.setBackground(circleBg);
+        ImageView icon = new ImageView(this);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        String host = hostOfUrl(item.url);
+        Bitmap cached = host.isEmpty() ? null : readCachedFavicon(host);
+        if (cached != null) {
+            icon.setImageBitmap(cached);
+            icon.setPadding(dp(9), dp(9), dp(9), dp(9));
+        } else {
+            icon.setImageResource(R.drawable.ic_globe);
+            icon.setPadding(dp(11), dp(11), dp(11), dp(11));
+            if (!host.isEmpty()) {
+                downloadFavicon(host, item.url, () -> {
+                    if (dialog.isShowing()) buildHistoryList(dialog, list);
+                });
+            }
+        }
+        circle.addView(icon, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        row.addView(circle, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(dp(16), 0, dp(8), 0);
+        TextView title = new TextView(this);
+        title.setText(item.title == null || item.title.isEmpty()
+                ? item.url : item.title);
+        title.setTextSize(16);
+        title.setMaxLines(1);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setTextColor(Color.rgb(17, 17, 17));
+        texts.addView(title);
+        TextView domain = new TextView(this);
+        domain.setText(host.isEmpty() ? item.url : host);
+        domain.setTextSize(14);
+        domain.setMaxLines(1);
+        domain.setEllipsize(TextUtils.TruncateAt.END);
+        domain.setTextColor(Color.rgb(107, 114, 128));
+        domain.setPadding(0, dp(2), 0, 0);
+        texts.addView(domain);
+        row.addView(texts, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageButton delete = iconButton(R.drawable.ic_close, "Delete entry");
+        GradientDrawable deleteBg = new GradientDrawable();
+        deleteBg.setShape(GradientDrawable.OVAL);
+        deleteBg.setColor(Color.rgb(75, 85, 99));
+        delete.setBackground(deleteBg);
+        delete.setColorFilter(Color.WHITE);
+        delete.setPadding(dp(7), dp(7), dp(7), dp(7));
+        delete.setOnClickListener(v -> {
+            List<Store.Item> updated = Store.history(this);
+            for (int i = 0; i < updated.size(); i++) {
+                Store.Item entry = updated.get(i);
+                if (entry.url.equals(item.url) && entry.time == item.time) {
+                    updated.remove(i);
+                    break;
+                }
+            }
+            Store.saveHistory(this, updated);
+            buildHistoryList(dialog, list);
+        });
+        row.addView(delete, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+        row.setOnClickListener(v -> {
+            dialog.dismiss();
+            loadInCurrentTab(item.url);
+        });
+        return row;
     }
 
     private void openDownloads() {
