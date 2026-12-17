@@ -2,6 +2,7 @@ package com.nero.browser;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -10,18 +11,22 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Bundle;
 import android.os.Environment;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.ContextMenu;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
@@ -81,6 +86,9 @@ public class MainActivity extends Activity {
         boolean home = true;
         WebView web = null;
         Bundle state = null;
+        boolean noHistory = false;
+        String sourceHtml = null;
+        String sourceBase = null;
         final LinkedHashSet<String> resources = new LinkedHashSet<>();
     }
 
@@ -103,6 +111,9 @@ public class MainActivity extends Activity {
     private EditText findField;
     private boolean loading = false;
     private ValueCallback<Uri[]> fileCallback;
+    private Dialog tabOverviewDialog;
+    private GridLayout tabOverviewGrid;
+    private TextView tabOverviewTitle;
 
     // ------------------------------------------------------------------ setup
 
@@ -343,7 +354,7 @@ public class MainActivity extends Activity {
                     swiped = false;
                 } else if (event.getAction() == MotionEvent.ACTION_MOVE) {
                     float dx = event.getX() - downX;
-                    if (!swiped && Math.abs(dx) > dp(70)) {
+                    if (!swiped && Math.abs(dx) > dp(48)) {
                         swiped = true;
                         switchTabBy(dx < 0 ? 1 : -1);
                         return true;
@@ -354,11 +365,20 @@ public class MainActivity extends Activity {
                 return false;
             }
         };
-        bar.setOnTouchListener(swipe);
-        for (int i = 0; i < bar.getChildCount(); i++) {
-            bar.getChildAt(i).setOnTouchListener(swipe);
-        }
+        applySwipeListener(bar, swipe);
         return bar;
+    }
+
+    /** Attaches the swipe listener to a view and all its children. The
+     *  listener returns false for taps, so buttons still receive clicks. */
+    private void applySwipeListener(View view, View.OnTouchListener listener) {
+        view.setOnTouchListener(listener);
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                applySwipeListener(group.getChildAt(i), listener);
+            }
+        }
     }
 
     private LinearLayout buildFindBar() {
@@ -424,33 +444,27 @@ public class MainActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setGravity(Gravity.CENTER_HORIZONTAL);
-        body.setPadding(dp(24), dp(48), dp(24), dp(32));
+        body.setPadding(dp(24), dp(36), dp(24), dp(32));
         scroll.addView(body);
 
-        // Wordmark: NER + globe as the O, black on white.
-        LinearLayout wordmark = new LinearLayout(this);
-        wordmark.setOrientation(LinearLayout.HORIZONTAL);
-        wordmark.setGravity(Gravity.CENTER_VERTICAL);
-        TextView ner = new TextView(this);
-        ner.setText("NER");
-        ner.setTextSize(40);
-        ner.setTypeface(Typeface.DEFAULT_BOLD);
-        ner.setTextColor(Color.BLACK);
-        ner.setLetterSpacing(0.04f);
-        wordmark.addView(ner);
-        ImageView globe = new ImageView(this);
-        globe.setImageResource(R.drawable.ic_globe);
-        LinearLayout.LayoutParams globeParams =
-                new LinearLayout.LayoutParams(dp(38), dp(38));
-        globeParams.setMargins(dp(2), dp(4), 0, 0);
-        wordmark.addView(globe, globeParams);
-        body.addView(wordmark);
+        // Logo image: NERO wordmark (globe as the O) + BROWSER, black on
+        // white. One centered image so it always sits straight.
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.logo);
+        logo.setAdjustViewBounds(true);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        logo.setContentDescription("NERO Browser");
+        LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(
+                dp(250), LinearLayout.LayoutParams.WRAP_CONTENT);
+        logoParams.gravity = Gravity.CENTER_HORIZONTAL;
+        body.addView(logo, logoParams);
 
         TextView tagline = new TextView(this);
         tagline.setText("Fast, light, private");
         tagline.setTextSize(12);
         tagline.setTextColor(Color.GRAY);
-        tagline.setPadding(0, dp(4), 0, dp(28));
+        tagline.setGravity(Gravity.CENTER);
+        tagline.setPadding(0, dp(2), 0, dp(28));
         body.addView(tagline);
 
         LinearLayout searchRow = new LinearLayout(this);
@@ -679,6 +693,7 @@ public class MainActivity extends Activity {
 
     private void closeTab(int index) {
         if (index < 0 || index >= tabs.size()) return;
+        boolean wasCurrent = index == current;
         Tab closing = tabs.remove(index);
         if (closing.web != null) {
             if (closing.web.getParent() != null) {
@@ -697,10 +712,16 @@ public class MainActivity extends Activity {
             activate(fresh);
             return;
         }
-        if (index < current) current--;
+        if (index < current) {
+            current--;
+        } else if (wasCurrent) {
+            current = Math.min(index, tabs.size() - 1);
+        }
+        if (current < 0) current = 0;
         if (current >= tabs.size()) current = tabs.size() - 1;
-        if (index == current || tabs.get(current).web == null) {
-            activate(tabs.get(current));
+        Tab now = tabs.get(current);
+        if (wasCurrent || (!now.home && now.web == null)) {
+            activate(now);
         } else {
             updateChrome();
         }
@@ -747,11 +768,20 @@ public class MainActivity extends Activity {
             content.addView(tab.web, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT));
-            if (tab.state != null) {
-                tab.web.restoreState(tab.state);
+            if (tab.sourceHtml != null) {
                 tab.state = null;
-            } else if (tab.web.getUrl() == null) {
-                tab.web.loadUrl(tab.url);
+                tab.web.loadDataWithBaseURL(tab.sourceBase, tab.sourceHtml,
+                        "text/html", "utf-8", null);
+            } else {
+                boolean restored = false;
+                if (tab.state != null) {
+                    restored = tab.web.restoreState(tab.state) != null;
+                    tab.state = null;
+                }
+                if ((!restored || tab.web.getUrl() == null)
+                        && tab.url != null && !HOME_URL.equals(tab.url)) {
+                    tab.web.loadUrl(tab.url);
+                }
             }
         }
         updateChrome();
@@ -762,6 +792,9 @@ public class MainActivity extends Activity {
         tab.home = true;
         tab.title = "Home";
         tab.url = HOME_URL;
+        tab.noHistory = false;
+        tab.sourceHtml = null;
+        tab.sourceBase = null;
         if (tab.web != null) {
             content.removeView(tab.web);
             tab.web.destroy();
@@ -782,6 +815,9 @@ public class MainActivity extends Activity {
         }
         tab.home = false;
         tab.url = url;
+        tab.noHistory = false;
+        tab.sourceHtml = null;
+        tab.sourceBase = null;
         homeScroll.setVisibility(View.GONE);
         if (tab.web == null) {
             tab.web = createWebView(tab);
@@ -801,6 +837,7 @@ public class MainActivity extends Activity {
         String lower = input.toLowerCase();
         if (lower.startsWith("http://") || lower.startsWith("https://")
                 || lower.startsWith("about:") || lower.startsWith("data:")
+                || lower.startsWith("view-source:")
                 || lower.startsWith("file:")) {
             return input;
         }
@@ -817,7 +854,11 @@ public class MainActivity extends Activity {
         if (tab == null) return;
         tabCount.setText(String.valueOf(tabs.size()));
         if (!addressBar.hasFocus()) {
-            addressBar.setText(tab.home ? "" : tab.url);
+            String shown = tab.home ? "" : tab.url;
+            if (tab.sourceHtml != null && tab.url != null) {
+                shown = "view-source:" + tab.url;
+            }
+            addressBar.setText(shown);
         }
         boolean secure = tab.url != null && tab.url.startsWith("https://");
         lockIcon.setImageResource(secure ? R.drawable.ic_lock : R.drawable.ic_globe);
@@ -888,8 +929,13 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
         settings.setSupportZoom(true);
+        // Mobile: honor the page viewport at device width.
+        // Desktop: wide viewport + overview zoom-out, plus a forced
+        // width=1280 viewport meta injected after load (see
+        // injectDesktopViewport), so responsive sites really switch layout.
         settings.setUseWideViewPort(true);
-        settings.setLoadWithOverviewMode(true);
+        settings.setLoadWithOverviewMode(tab.desktop);
+        web.setInitialScale(0);
         settings.setTextZoom(prefs.getInt(Store.KEY_TEXT_SIZE, 100));
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         settings.setSupportMultipleWindows(true);
@@ -907,6 +953,21 @@ public class MainActivity extends Activity {
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(web,
                 prefs.getBoolean(Store.KEY_THIRD_PARTY_COOKIES, true));
+    }
+
+    /** Forces a desktop-width viewport so responsive sites render their
+     *  desktop layout. Injected on page commit/finish and on toggle. */
+    private void injectDesktopViewport(Tab tab) {
+        if (tab == null || tab.web == null) return;
+        String js = tab.desktop
+                ? "(function(){var m=document.querySelector('meta[name=viewport]');"
+                + "if(!m){m=document.createElement('meta');m.name='viewport';"
+                + "(document.head||document.documentElement).appendChild(m);}"
+                + "m.setAttribute('content','width=1280');})()"
+                : "(function(){var m=document.querySelector('meta[name=viewport]');"
+                + "if(m)m.setAttribute('content',"
+                + "'width=device-width, initial-scale=1');})()";
+        tab.web.evaluateJavascript(js, null);
     }
 
     private void injectNightMode(Tab tab) {
@@ -977,12 +1038,22 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public void onPageCommitVisible(WebView view, String url) {
+            if (tab.desktop) injectDesktopViewport(tab);
+        }
+
+        @Override
         public void onPageFinished(WebView view, String url) {
             tab.url = url;
-            if (view.getTitle() != null) tab.title = view.getTitle();
-            if (!tab.incognito) {
+            if (view.getTitle() != null && tab.sourceHtml == null) {
+                tab.title = view.getTitle();
+            }
+            boolean recordable = url != null
+                    && (url.startsWith("http://") || url.startsWith("https://"));
+            if (!tab.incognito && !tab.noHistory && recordable) {
                 Store.addHistory(MainActivity.this, tab.title, url);
             }
+            if (tab.desktop) injectDesktopViewport(tab);
             if (prefs.getBoolean(Store.KEY_AD_BLOCK, true)) {
                 view.evaluateJavascript(AdBlock.COSMETIC_JS, null);
             }
@@ -1224,37 +1295,211 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /** Full-screen tab overview: 2-column grid of cards, like Chrome/Via. */
     private void showTabs() {
-        List<String> labels = new ArrayList<>();
-        for (int i = 0; i < tabs.size(); i++) {
-            Tab tab = tabs.get(i);
-            String label = (i == current ? "> " : "  ")
-                    + (tab.incognito ? "[Incognito] " : "")
-                    + (tab.title == null || tab.title.isEmpty() ? tab.url : tab.title);
-            labels.add(label);
+        Dialog dialog = new Dialog(this,
+                android.R.style.Theme_Material_Light_NoActionBar);
+        tabOverviewDialog = dialog;
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.WHITE);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(16), dp(10), dp(8), dp(10));
+
+        tabOverviewTitle = new TextView(this);
+        tabOverviewTitle.setTextSize(18);
+        tabOverviewTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tabOverviewTitle.setTextColor(Color.BLACK);
+        header.addView(tabOverviewTitle, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button restore = headerButton("Restore");
+        restore.setOnClickListener(v -> {
+            if (closedTabs.isEmpty()) {
+                Toast.makeText(this, "No closed tab", Toast.LENGTH_SHORT).show();
+            } else {
+                dialog.dismiss();
+                restoreClosedTab();
+            }
+        });
+        header.addView(restore);
+
+        Button incognito = headerButton("Incognito");
+        incognito.setOnClickListener(v -> {
+            dialog.dismiss();
+            openInNewTab(null, true);
+        });
+        header.addView(incognito);
+
+        Button newTab = headerButton("+ New");
+        newTab.setOnClickListener(v -> {
+            dialog.dismiss();
+            openInNewTab(null, false);
+        });
+        header.addView(newTab);
+
+        ImageButton close = iconButton(R.drawable.ic_close, "Close tabs overview");
+        close.setOnClickListener(v -> dialog.dismiss());
+        header.addView(close);
+        root.addView(header);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.rgb(243, 244, 246));
+        tabOverviewGrid = new GridLayout(this);
+        tabOverviewGrid.setColumnCount(2);
+        tabOverviewGrid.setPadding(dp(8), dp(8), dp(8), dp(16));
+        scroll.addView(tabOverviewGrid);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        dialog.setContentView(root);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT);
+            window.setBackgroundDrawable(new ColorDrawable(Color.WHITE));
         }
-        ListView list = new ListView(this);
-        list.setAdapter(new ArrayAdapter<>(this,
-                android.R.layout.simple_list_item_1, labels));
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Tabs (" + tabs.size() + ")")
-                .setView(list)
-                .setPositiveButton("New tab", (d, which) -> openInNewTab(null, false))
-                .setNeutralButton("Incognito", (d, which) -> openInNewTab(null, true))
-                .setNegativeButton("Close", null)
-                .create();
-        list.setOnItemClickListener((parent, view, position, id) -> {
-            dialog.dismiss();
-            switchTo(position);
-        });
-        list.setOnItemLongClickListener((parent, view, position, id) -> {
-            dialog.dismiss();
-            closeTab(position);
-            if (tabs.size() > 1) showTabs();
-            return true;
-        });
+        rebuildTabOverview();
         dialog.show();
-        Toast.makeText(this, "Long-press a tab to close it", Toast.LENGTH_SHORT).show();
+    }
+
+    private Button headerButton(String text) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setTextSize(13);
+        button.setAllCaps(false);
+        button.setTextColor(Color.BLACK);
+        return button;
+    }
+
+    private void rebuildTabOverview() {
+        if (tabOverviewGrid == null) return;
+        tabOverviewTitle.setText("Tabs (" + tabs.size() + ")");
+        tabOverviewGrid.removeAllViews();
+        for (int i = 0; i < tabs.size(); i++) {
+            tabOverviewGrid.addView(tabCard(tabs.get(i), i == current),
+                    tabCardParams());
+        }
+    }
+
+    private GridLayout.LayoutParams tabCardParams() {
+        GridLayout.LayoutParams params = new GridLayout.LayoutParams();
+        params.width = 0;
+        params.height = GridLayout.LayoutParams.WRAP_CONTENT;
+        params.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+        params.setMargins(dp(6), dp(6), dp(6), dp(6));
+        return params;
+    }
+
+    private LinearLayout tabCard(Tab tab, boolean isCurrent) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(8), dp(12));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(14));
+        bg.setColor(tab.incognito ? Color.rgb(31, 41, 55) : Color.WHITE);
+        bg.setStroke(dp(isCurrent ? 2 : 1),
+                isCurrent ? Color.BLACK : Color.rgb(209, 213, 219));
+        card.setBackground(bg);
+        int mainColor = tab.incognito ? Color.WHITE : Color.BLACK;
+        int subColor = tab.incognito ? Color.rgb(209, 213, 219)
+                : Color.rgb(107, 114, 128);
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(tab.title == null || tab.title.isEmpty()
+                ? "Home" : tab.title);
+        title.setTextSize(14);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(mainColor);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        topRow.addView(title, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        ImageButton close = iconButton(R.drawable.ic_close, "Close tab");
+        if (tab.incognito) close.setColorFilter(Color.WHITE);
+        close.setOnClickListener(v -> {
+            int index = tabs.indexOf(tab);
+            if (index >= 0) closeTab(index);
+            rebuildTabOverview();
+        });
+        topRow.addView(close, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        card.addView(topRow);
+
+        // Preview placeholder with the site initial (tabs hibernate, so
+        // there is no live screenshot to show).
+        TextView preview = new TextView(this);
+        String host = hostOf(tab);
+        preview.setText(host.isEmpty() ? "N"
+                : host.substring(0, 1).toUpperCase());
+        preview.setTextSize(30);
+        preview.setTypeface(Typeface.DEFAULT_BOLD);
+        preview.setGravity(Gravity.CENTER);
+        preview.setTextColor(subColor);
+        GradientDrawable previewBg = new GradientDrawable();
+        previewBg.setShape(GradientDrawable.RECTANGLE);
+        previewBg.setCornerRadius(dp(10));
+        previewBg.setColor(tab.incognito ? Color.rgb(55, 65, 81)
+                : Color.rgb(243, 244, 246));
+        preview.setBackground(previewBg);
+        LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(76));
+        previewParams.setMargins(0, dp(8), dp(4), dp(8));
+        card.addView(preview, previewParams);
+
+        TextView url = new TextView(this);
+        url.setText(tab.home ? "Home page" : tab.url);
+        url.setTextSize(12);
+        url.setTextColor(subColor);
+        url.setMaxLines(1);
+        url.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(url);
+
+        if (tab.incognito || isCurrent) {
+            TextView badge = new TextView(this);
+            badge.setText(tab.incognito ? "Incognito" : "Current tab");
+            badge.setTextSize(11);
+            badge.setTypeface(Typeface.DEFAULT_BOLD);
+            badge.setTextColor(tab.incognito ? Color.BLACK : Color.WHITE);
+            badge.setGravity(Gravity.CENTER);
+            GradientDrawable badgeBg = new GradientDrawable();
+            badgeBg.setShape(GradientDrawable.RECTANGLE);
+            badgeBg.setCornerRadius(dp(999));
+            badgeBg.setColor(tab.incognito ? Color.WHITE : Color.BLACK);
+            badge.setBackground(badgeBg);
+            badge.setPadding(dp(10), dp(3), dp(10), dp(3));
+            LinearLayout.LayoutParams badgeParams =
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+            badgeParams.setMargins(0, dp(8), 0, 0);
+            card.addView(badge, badgeParams);
+        }
+
+        card.setOnClickListener(v -> {
+            int index = tabs.indexOf(tab);
+            if (tabOverviewDialog != null) tabOverviewDialog.dismiss();
+            if (index >= 0 && index != current) switchTo(index);
+            else updateChrome();
+        });
+        return card;
+    }
+
+    private String hostOf(Tab tab) {
+        if (tab == null || tab.home || tab.url == null) return "";
+        try {
+            String host = Uri.parse(tab.url).getHost();
+            return host == null ? "" : host;
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private void showBookmarks() {
@@ -1436,9 +1681,31 @@ public class MainActivity extends Activity {
         if (tab == null) return;
         tab.desktop = !tab.desktop;
         applySettings(tab);
-        if (tab.web != null && !tab.home) tab.web.reload();
         Toast.makeText(this, tab.desktop ? "Desktop site on" : "Desktop site off",
                 Toast.LENGTH_SHORT).show();
+        if (tab.web == null || tab.home) return;
+        String url = tab.web.getUrl() != null ? tab.web.getUrl() : tab.url;
+        if (tab.desktop && url != null) {
+            // Many sites serve a stripped page from m.* even to desktop
+            // user agents; go to the www. host instead.
+            try {
+                Uri uri = Uri.parse(url);
+                String host = uri.getHost();
+                if (host != null && host.startsWith("m.")) {
+                    String www = uri.buildUpon()
+                            .authority("www." + host.substring(2))
+                            .build().toString();
+                    tab.resources.clear();
+                    tab.web.loadUrl(www);
+                    return;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        // Apply the viewport change to the live page immediately, then
+        // reload so the server also sees the new user agent.
+        injectDesktopViewport(tab);
+        tab.web.reload();
     }
 
     private void chooseUserAgent() {
@@ -1492,67 +1759,65 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Open a page first", Toast.LENGTH_SHORT).show();
             return;
         }
+        final String pageUrl = tab.web.getUrl() != null
+                ? tab.web.getUrl() : tab.url;
+        if (!prefs.getBoolean(Store.KEY_JAVASCRIPT, true)) {
+            Toast.makeText(this,
+                    "JavaScript is off, opening view-source instead",
+                    Toast.LENGTH_SHORT).show();
+            openInNewTab("view-source:" + pageUrl, tab.incognito);
+            return;
+        }
         tab.web.evaluateJavascript(
                 "(function(){return document.documentElement.outerHTML;})()",
                 value -> {
-                    String html = value;
-                    try {
-                        html = new JSONArray("[" + value + "]").getString(0);
-                    } catch (Exception ignored) {
+                    String html = null;
+                    if (value != null && !"null".equals(value)) {
+                        try {
+                            html = new JSONArray("[" + value + "]").getString(0);
+                        } catch (Exception ignored) {
+                        }
                     }
-                    showSourceDialog(html == null ? "" : html);
+                    if (html == null || html.trim().isEmpty()) {
+                        openInNewTab("view-source:" + pageUrl, tab.incognito);
+                    } else {
+                        openSourceTab(html, pageUrl, tab.incognito);
+                    }
                 });
     }
 
-    private void showSourceDialog(String html) {
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(14), dp(8), dp(14), 0);
-        LinearLayout searchRow = new LinearLayout(this);
-        searchRow.setOrientation(LinearLayout.HORIZONTAL);
-        EditText search = new EditText(this);
-        search.setHint("Search in source");
-        search.setSingleLine(true);
-        searchRow.addView(search, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Button find = new Button(this);
-        find.setText("Find");
-        searchRow.addView(find);
-        body.addView(searchRow);
+    /** Opens page source as a rendered monospace page in its own tab. */
+    private void openSourceTab(String html, String pageUrl, boolean incognito) {
+        String host = "";
+        try {
+            String parsed = Uri.parse(pageUrl).getHost();
+            if (parsed != null) host = parsed;
+        } catch (Exception ignored) {
+        }
+        String escaped = html.replace("&", "&amp;")
+                .replace("<", "&lt;").replace(">", "&gt;");
+        String page = "<!doctype html><html><head><meta charset=\"utf-8\">"
+                + "<meta name=\"viewport\" "
+                + "content=\"width=device-width, initial-scale=1\">"
+                + "<title>Source: " + host + "</title>"
+                + "<style>body{margin:0;background:#ffffff;}"
+                + "pre{font:12px monospace;white-space:pre;overflow-x:auto;"
+                + "padding:12px;margin:0;color:#111111;}</style></head>"
+                + "<body><pre>" + escaped + "</pre></body></html>";
 
-        EditText source = new EditText(this);
-        source.setText(html);
-        source.setTextSize(11);
-        source.setTypeface(Typeface.MONOSPACE);
-        source.setKeyListener(null);
-        source.setTextIsSelectable(true);
-        source.setGravity(Gravity.TOP | Gravity.START);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(source);
-        body.addView(scroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(420)));
-
-        final int[] lastIndex = {0};
-        find.setOnClickListener(v -> {
-            String query = search.getText().toString();
-            if (query.isEmpty()) return;
-            int at = html.toLowerCase().indexOf(query.toLowerCase(), lastIndex[0]);
-            if (at < 0) at = html.toLowerCase().indexOf(query.toLowerCase());
-            if (at < 0) {
-                Toast.makeText(this, "Not found", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            lastIndex[0] = at + query.length();
-            source.requestFocus();
-            source.setSelection(at, at + query.length());
-        });
-
-        new AlertDialog.Builder(this)
-                .setTitle("Page source")
-                .setView(body)
-                .setPositiveButton("Copy all", (dialog, which) -> copyText(html))
-                .setNegativeButton("Close", null)
-                .show();
+        Tab source = new Tab();
+        source.incognito = incognito;
+        source.desktop = false;
+        source.home = false;
+        source.noHistory = true;
+        source.title = "Source: " + host;
+        source.url = pageUrl;
+        source.sourceHtml = page;
+        source.sourceBase = pageUrl;
+        hibernate(currentTab());
+        tabs.add(source);
+        current = tabs.size() - 1;
+        activate(source);
     }
 
     private String resourceCategory(String url) {
