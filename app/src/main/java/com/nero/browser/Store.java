@@ -20,6 +20,7 @@ public final class Store {
     public static final String KEY_USER_AGENT = "user_agent";
     public static final String KEY_CUSTOM_UA = "custom_ua";
     public static final String KEY_AD_BLOCK = "ad_block";
+    public static final String KEY_AD_BLOCK_CHOICE = "ad_block_choice_made";
     public static final String KEY_DESKTOP_DEFAULT = "desktop_default";
     public static final String KEY_JAVASCRIPT = "javascript";
     public static final String KEY_LOAD_IMAGES = "load_images";
@@ -70,6 +71,29 @@ public final class Store {
 
     public static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    /** Ad blocker is OFF unless the user explicitly turned it on.
+     *  One-time migration: installs that never made a choice (the old
+     *  default was on) are forced off; after that the user's own
+     *  toggle choice persists. */
+    public static boolean adBlockEnabled(SharedPreferences prefs) {
+        if (!prefs.getBoolean(KEY_AD_BLOCK_CHOICE, false)) {
+            prefs.edit()
+                    .putBoolean(KEY_AD_BLOCK, false)
+                    .putBoolean(KEY_AD_BLOCK_CHOICE, true)
+                    .apply();
+            return false;
+        }
+        return prefs.getBoolean(KEY_AD_BLOCK, false);
+    }
+
+    /** Record the user's own ad-blocker choice (menu or Settings). */
+    public static void setAdBlock(SharedPreferences prefs, boolean on) {
+        prefs.edit()
+                .putBoolean(KEY_AD_BLOCK, on)
+                .putBoolean(KEY_AD_BLOCK_CHOICE, true)
+                .apply();
     }
 
     public static String searchUrl(Context context, String query) {

@@ -127,6 +127,7 @@ public class MainActivity extends Activity {
     private boolean loading = false;
     private ValueCallback<Uri[]> fileCallback;
     private Dialog tabOverviewDialog;
+    private Dialog menuDialog;
     private GridLayout tabOverviewGrid;
     private LinearLayout tabOverviewRoot;
     private ScrollView tabOverviewScroll;
@@ -144,6 +145,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = Store.prefs(this);
+        // Ad blocker defaults OFF; one-time migration for old installs.
+        Store.adBlockEnabled(prefs);
         AdBlock.init(this);
         buildUi();
 
@@ -1247,7 +1250,7 @@ public class MainActivity extends Activity {
             String url = request.getUrl() == null ? null : request.getUrl().toString();
             if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
                 tab.resources.add(url);
-                if (prefs.getBoolean(Store.KEY_AD_BLOCK, true)
+                if (Store.adBlockEnabled(prefs)
                         && AdBlock.isBlocked(url)) {
                     return new WebResourceResponse("text/plain", "utf-8",
                             new ByteArrayInputStream(new byte[0]));
@@ -1303,7 +1306,7 @@ public class MainActivity extends Activity {
                 Store.addHistory(MainActivity.this, tab.title, url);
             }
             if (tab.desktop) injectDesktopViewport(tab);
-            if (prefs.getBoolean(Store.KEY_AD_BLOCK, true)) {
+            if (Store.adBlockEnabled(prefs)) {
                 view.evaluateJavascript(AdBlock.COSMETIC_JS, null);
             }
             injectNightMode(tab);
@@ -1541,8 +1544,13 @@ public class MainActivity extends Activity {
 
     /** Bottom-sheet menu: 4-column grid of icon + label items. */
     private void showMenu() {
+        // Tapping the menu button again closes the sheet.
+        if (menuDialog != null && menuDialog.isShowing()) {
+            menuDialog.dismiss();
+            return;
+        }
         Tab tab = currentTab();
-        boolean adBlock = prefs.getBoolean(Store.KEY_AD_BLOCK, true);
+        boolean adBlock = Store.adBlockEnabled(prefs);
         boolean desktop = tab != null && tab.desktop;
 
         Dialog dialog = new Dialog(this,
@@ -1551,11 +1559,12 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable rootBg = new GradientDrawable();
         rootBg.setShape(GradientDrawable.RECTANGLE);
-        // Floating sheet above the bottom bar: all corners rounded.
-        rootBg.setCornerRadius(dp(24));
+        // Compact floating sheet above the bottom bar: all corners
+        // rounded, tight padding so it stays about half the screen.
+        rootBg.setCornerRadius(dp(20));
         rootBg.setColor(Color.WHITE);
         root.setBackground(rootBg);
-        root.setPadding(dp(14), dp(10), dp(14), dp(18));
+        root.setPadding(dp(10), dp(8), dp(10), dp(10));
 
         View handle = new View(this);
         GradientDrawable handleBg = new GradientDrawable();
@@ -1566,7 +1575,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams handleParams =
                 new LinearLayout.LayoutParams(dp(44), dp(5));
         handleParams.gravity = Gravity.CENTER_HORIZONTAL;
-        handleParams.setMargins(0, 0, 0, dp(12));
+        handleParams.setMargins(0, 0, 0, dp(6));
         root.addView(handle, handleParams);
 
         List<MenuEntry> items = new ArrayList<>();
@@ -1619,9 +1628,10 @@ public class MainActivity extends Activity {
         for (MenuEntry item : items) {
             grid.addView(menuCell(item, dialog), menuCellParams());
         }
-        // Cap the sheet at ~75% of the screen height; scroll inside.
+        // Cap the sheet at ~58% of the screen height; scroll inside
+        // only if a short screen needs it.
         final int maxSheetHeight = (int) (getResources()
-                .getDisplayMetrics().heightPixels * 0.75f);
+                .getDisplayMetrics().heightPixels * 0.58f);
         ScrollView scroll = new ScrollView(this) {
             @Override
             protected void onMeasure(int widthSpec, int heightSpec) {
@@ -1634,16 +1644,23 @@ public class MainActivity extends Activity {
         root.addView(scroll);
 
         dialog.setContentView(root);
+        // Any tap outside the sheet dismisses it, including taps on
+        // the bottom bar / menu button area below the sheet.
         dialog.setCanceledOnTouchOutside(true);
+        menuDialog = dialog;
+        dialog.setOnDismissListener(d -> menuDialog = null);
         Window window = dialog.getWindow();
         if (window != null) {
             int screenWidth = getResources().getDisplayMetrics().widthPixels;
-            window.setLayout(screenWidth - dp(16),
+            // 12dp margin on each side, centered.
+            window.setLayout(screenWidth - dp(24),
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            // Float above the bottom bar instead of covering it.
+            // Float fully above the bottom bar (bar is ~48dp tall):
+            // bottom edge 64dp above the screen bottom, so the bar
+            // stays visible and its area tap dismisses the sheet.
             WindowManager.LayoutParams attrs = window.getAttributes();
-            attrs.y = dp(72);
+            attrs.y = dp(64);
             attrs.dimAmount = 0.35f;
             window.setAttributes(attrs);
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
@@ -1658,7 +1675,7 @@ public class MainActivity extends Activity {
         params.width = 0;
         params.height = GridLayout.LayoutParams.WRAP_CONTENT;
         params.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
-        params.setMargins(dp(2), dp(6), dp(2), dp(6));
+        params.setMargins(dp(2), dp(3), dp(2), dp(3));
         return params;
     }
 
@@ -1666,7 +1683,7 @@ public class MainActivity extends Activity {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
-        cell.setPadding(dp(2), dp(6), dp(2), dp(6));
+        cell.setPadding(dp(2), dp(3), dp(2), dp(3));
 
         FrameLayout circle = new FrameLayout(this);
         GradientDrawable circleBg = new GradientDrawable();
@@ -1681,7 +1698,7 @@ public class MainActivity extends Activity {
         circle.addView(icon, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
-        cell.addView(circle, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        cell.addView(circle, new LinearLayout.LayoutParams(dp(50), dp(50)));
 
         TextView label = new TextView(this);
         label.setText(item.state == null
@@ -1690,7 +1707,7 @@ public class MainActivity extends Activity {
         label.setMaxLines(2);
         label.setGravity(Gravity.CENTER);
         label.setTextColor(Color.rgb(17, 17, 17));
-        label.setPadding(0, dp(6), 0, 0);
+        label.setPadding(0, dp(4), 0, 0);
         cell.addView(label);
 
         cell.setOnClickListener(v -> {
@@ -1701,8 +1718,8 @@ public class MainActivity extends Activity {
     }
 
     private void toggleAdBlock() {
-        boolean now = !prefs.getBoolean(Store.KEY_AD_BLOCK, true);
-        prefs.edit().putBoolean(Store.KEY_AD_BLOCK, now).apply();
+        boolean now = !Store.adBlockEnabled(prefs);
+        Store.setAdBlock(prefs, now);
         Toast.makeText(this, now ? "Ad blocker on" : "Ad blocker off",
                 Toast.LENGTH_SHORT).show();
         Tab tab = currentTab();

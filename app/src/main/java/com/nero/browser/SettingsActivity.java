@@ -30,6 +30,8 @@ public class SettingsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = Store.prefs(this);
+        // Ad blocker defaults OFF; one-time migration for old installs.
+        Store.adBlockEnabled(prefs);
         AdBlock.init(this);
 
         LinearLayout root = new LinearLayout(this);
@@ -84,7 +86,7 @@ public class SettingsActivity extends Activity {
         body.addView(ua);
 
         section(body, "PRIVACY AND CONTENT");
-        body.addView(toggleRow("Ad blocker", Store.KEY_AD_BLOCK, true));
+        body.addView(toggleRow("Ad blocker", Store.KEY_AD_BLOCK, false));
         body.addView(toggleRow("Desktop site by default", Store.KEY_DESKTOP_DEFAULT, false));
         body.addView(toggleRow("JavaScript", Store.KEY_JAVASCRIPT, true));
         body.addView(toggleRow("Load images", Store.KEY_LOAD_IMAGES, true));
@@ -198,8 +200,14 @@ public class SettingsActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         Switch toggle = new Switch(this);
         toggle.setChecked(prefs.getBoolean(key, defaultValue));
-        toggle.setOnCheckedChangeListener((button, checked) ->
-                prefs.edit().putBoolean(key, checked).apply());
+        toggle.setOnCheckedChangeListener((button, checked) -> {
+            if (Store.KEY_AD_BLOCK.equals(key)) {
+                // The user's own choice; never auto-changed again.
+                Store.setAdBlock(prefs, checked);
+            } else {
+                prefs.edit().putBoolean(key, checked).apply();
+            }
+        });
         row.addView(toggle);
         return row;
     }
