@@ -9,6 +9,9 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -63,9 +66,15 @@ import org.json.JSONArray;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.List;
 
 /**
@@ -89,6 +98,8 @@ public class MainActivity extends Activity {
         boolean noHistory = false;
         String sourceHtml = null;
         String sourceBase = null;
+        Bitmap preview = null;
+        Bitmap favicon = null;
         final LinkedHashSet<String> resources = new LinkedHashSet<>();
     }
 
@@ -113,7 +124,14 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileCallback;
     private Dialog tabOverviewDialog;
     private GridLayout tabOverviewGrid;
-    private TextView tabOverviewTitle;
+    private LinearLayout tabOverviewRoot;
+    private ScrollView tabOverviewScroll;
+    private TextView tabNormalSegment;
+    private TextView tabIncognitoSegment;
+    private LinearLayout tabNewPill;
+    private LinearLayout tabRestorePill;
+    private boolean overviewIncognito = false;
+    private final Set<String> faviconDownloads = new HashSet<>();
 
     // ------------------------------------------------------------------ setup
 
@@ -444,18 +462,19 @@ public class MainActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setGravity(Gravity.CENTER_HORIZONTAL);
-        body.setPadding(dp(24), dp(36), dp(24), dp(32));
+        body.setPadding(dp(24), dp(12), dp(24), dp(32));
         scroll.addView(body);
 
         // Logo image: NERO wordmark (globe as the O) + BROWSER, black on
         // white. One centered image so it always sits straight.
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.logo);
-        logo.setAdjustViewBounds(true);
+        logo.setAdjustViewBounds(false);
         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         logo.setContentDescription("NERO Browser");
+        // True 1:1 square box for the 1:1 logo image: never zoomed/cropped.
         LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(
-                dp(250), LinearLayout.LayoutParams.WRAP_CONTENT);
+                dp(220), dp(220));
         logoParams.gravity = Gravity.CENTER_HORIZONTAL;
         body.addView(logo, logoParams);
 
@@ -514,9 +533,12 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0, dp(30), 0, 0);
-        row.addView(homeButton("Bookmarks", v -> showBookmarks()), weightParams());
-        row.addView(homeButton("History", v -> showHistory()), weightParams());
-        row.addView(homeButton("Downloads", v -> openDownloads()), weightParams());
+        row.addView(homeButton(R.drawable.ic_bookmark, "Bookmarks",
+                v -> showBookmarks()), weightParams());
+        row.addView(homeButton(R.drawable.ic_clock, "History",
+                v -> showHistory()), weightParams());
+        row.addView(homeButton(R.drawable.ic_download, "Downloads",
+                v -> openDownloads()), weightParams());
         body.addView(row, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -530,30 +552,39 @@ public class MainActivity extends Activity {
         return params;
     }
 
-    private Button homeButton(String text, View.OnClickListener listener) {
-        Button button = new Button(this);
-        button.setText(text);
-        button.setTextSize(12);
-        button.setAllCaps(false);
-        button.setOnClickListener(listener);
-        return button;
+    private LinearLayout homeButton(int icon, String text,
+                                    View.OnClickListener listener) {
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(999));
+        bg.setColor(Color.rgb(243, 244, 246));
+        pill.setBackground(bg);
+        pill.setPadding(dp(8), dp(10), dp(8), dp(10));
+        ImageView image = new ImageView(this);
+        image.setImageResource(icon);
+        pill.addView(image, new LinearLayout.LayoutParams(dp(17), dp(17)));
+        TextView label = new TextView(this);
+        label.setText(text);
+        label.setTextSize(12);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setTextColor(Color.rgb(17, 17, 17));
+        label.setPadding(dp(6), 0, 0, 0);
+        pill.addView(label);
+        pill.setOnClickListener(listener);
+        return pill;
     }
 
     private void refreshHome() {
         if (shortcutGrid == null) return;
         shortcutGrid.removeAllViews();
         List<Store.Item> shortcuts = Store.shortcuts(this);
-        int[] palette = {
-                Color.rgb(55, 48, 163), Color.rgb(185, 28, 28),
-                Color.rgb(29, 78, 216), Color.rgb(4, 120, 87),
-                Color.rgb(17, 17, 17), Color.rgb(194, 65, 12),
-                Color.rgb(190, 24, 93), Color.rgb(3, 105, 161)
-        };
         for (int i = 0; i < shortcuts.size(); i++) {
             final Store.Item item = shortcuts.get(i);
             final int index = i;
-            LinearLayout cell = shortcutCell(item.title,
-                    palette[i % palette.length], false);
+            LinearLayout cell = shortcutCell(item);
             cell.setOnClickListener(v -> loadInCurrentTab(normalizeInput(item.url)));
             cell.setOnLongClickListener(v -> {
                 new AlertDialog.Builder(this)
@@ -572,7 +603,7 @@ public class MainActivity extends Activity {
             });
             shortcutGrid.addView(cell, cellParams());
         }
-        LinearLayout add = shortcutCell("Add", Color.GRAY, true);
+        LinearLayout add = addShortcutCell();
         add.setOnClickListener(v -> editShortcut(-1));
         shortcutGrid.addView(add, cellParams());
     }
@@ -586,39 +617,148 @@ public class MainActivity extends Activity {
         return params;
     }
 
-    private LinearLayout shortcutCell(String title, int color, boolean dashed) {
+    /** Shortcut tile: the site's real favicon in a light rounded square.
+     *  Never a letter. Globe icon only while loading / if fetch fails. */
+    private LinearLayout shortcutCell(Store.Item item) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView circle = new TextView(this);
-        circle.setGravity(Gravity.CENTER);
-        circle.setTextSize(17);
-        circle.setTypeface(Typeface.DEFAULT_BOLD);
+        FrameLayout tile = new FrameLayout(this);
         GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        if (dashed) {
-            bg.setColor(Color.WHITE);
-            bg.setStroke(dp(1), Color.rgb(156, 163, 175), dp(4), dp(3));
-            circle.setText("+");
-            circle.setTextColor(Color.GRAY);
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(16));
+        bg.setColor(Color.rgb(243, 244, 246));
+        bg.setStroke(dp(1), Color.rgb(229, 231, 235));
+        tile.setBackground(bg);
+        ImageView icon = new ImageView(this);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        String host = hostOfUrl(item.url);
+        Bitmap cached = host.isEmpty() ? null : readCachedFavicon(host);
+        if (cached != null) {
+            icon.setImageBitmap(cached);
+            icon.setPadding(dp(11), dp(11), dp(11), dp(11));
         } else {
-            bg.setColor(color);
-            String letter = title == null || title.isEmpty()
-                    ? "?" : title.substring(0, 1).toUpperCase();
-            circle.setText(letter);
-            circle.setTextColor(Color.WHITE);
+            icon.setImageResource(R.drawable.ic_globe);
+            icon.setPadding(dp(13), dp(13), dp(13), dp(13));
+            if (!host.isEmpty()) downloadFavicon(host, item.url);
         }
-        circle.setBackground(bg);
-        cell.addView(circle, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        tile.addView(icon, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        cell.addView(tile, new LinearLayout.LayoutParams(dp(54), dp(54)));
         TextView label = new TextView(this);
-        label.setText(title);
+        label.setText(item.title);
         label.setTextSize(11);
         label.setMaxLines(1);
+        label.setEllipsize(TextUtils.TruncateAt.END);
         label.setGravity(Gravity.CENTER);
         label.setTextColor(Color.rgb(55, 65, 81));
-        label.setPadding(0, dp(5), 0, 0);
+        label.setPadding(0, dp(6), 0, 0);
         cell.addView(label);
         return cell;
+    }
+
+    private LinearLayout addShortcutCell() {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        FrameLayout tile = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(16));
+        bg.setColor(Color.WHITE);
+        bg.setStroke(dp(1), Color.rgb(156, 163, 175), dp(5), dp(4));
+        tile.setBackground(bg);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.ic_plus);
+        icon.setPadding(dp(15), dp(15), dp(15), dp(15));
+        tile.addView(icon, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        cell.addView(tile, new LinearLayout.LayoutParams(dp(54), dp(54)));
+        TextView label = new TextView(this);
+        label.setText("Add");
+        label.setTextSize(11);
+        label.setGravity(Gravity.CENTER);
+        label.setTextColor(Color.rgb(55, 65, 81));
+        label.setPadding(0, dp(6), 0, 0);
+        cell.addView(label);
+        return cell;
+    }
+
+    private String hostOfUrl(String url) {
+        if (url == null) return "";
+        try {
+            String host = Uri.parse(normalizeInput(url)).getHost();
+            return host == null ? "" : host.toLowerCase();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private File faviconFile(String host) {
+        File dir = new File(getCacheDir(), "favicons");
+        if (!dir.exists()) dir.mkdirs();
+        return new File(dir, host.replaceAll("[^A-Za-z0-9._-]", "_") + ".png");
+    }
+
+    private Bitmap readCachedFavicon(String host) {
+        try {
+            File file = faviconFile(host);
+            if (file.exists() && file.length() > 0) {
+                return BitmapFactory.decodeFile(file.getAbsolutePath());
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private void saveCachedFavicon(String host, Bitmap bitmap) {
+        if (host == null || host.isEmpty() || bitmap == null) return;
+        try (FileOutputStream out = new FileOutputStream(faviconFile(host))) {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Downloads https://<host>/favicon.ico once, caches it as PNG, then
+     *  refreshes the home grid. No third-party favicon service is used. */
+    private void downloadFavicon(String host, String pageUrl) {
+        synchronized (faviconDownloads) {
+            if (faviconDownloads.contains(host)) return;
+            faviconDownloads.add(host);
+        }
+        new Thread(() -> {
+            Bitmap bitmap = null;
+            HttpURLConnection connection = null;
+            try {
+                URL url = new URL("https://" + host + "/favicon.ico");
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setConnectTimeout(6000);
+                connection.setReadTimeout(6000);
+                connection.setInstanceFollowRedirects(true);
+                connection.setRequestProperty("User-Agent", "Mozilla/5.0");
+                try (InputStream in = connection.getInputStream()) {
+                    bitmap = BitmapFactory.decodeStream(in);
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+            final Bitmap result = bitmap;
+            runOnUiThread(() -> {
+                synchronized (faviconDownloads) {
+                    faviconDownloads.remove(host);
+                }
+                if (result != null) {
+                    saveCachedFavicon(host, result);
+                    if (homeScroll != null
+                            && homeScroll.getVisibility() == View.VISIBLE) {
+                        refreshHome();
+                    }
+                }
+            });
+        }).start();
     }
 
     private void editShortcut(int index) {
@@ -702,6 +842,14 @@ public class MainActivity extends Activity {
             closing.web.destroy();
             closing.web = null;
         }
+        if (closing.preview != null) {
+            closing.preview.recycle();
+            closing.preview = null;
+        }
+        if (closing.favicon != null) {
+            closing.favicon.recycle();
+            closing.favicon = null;
+        }
         if (closing.incognito) clearSessionCookies();
         closedTabs.add(closing);
         while (closedTabs.size() > 20) closedTabs.remove(0);
@@ -740,9 +888,36 @@ public class MainActivity extends Activity {
         activate(tab);
     }
 
+    /** Captures a small preview bitmap of the live page for the tab card.
+     *  Capped at 360x640 so many tabs stay cheap on a low-RAM phone. */
+    private void capturePreview(Tab tab) {
+        if (tab == null || tab.web == null || tab.home) return;
+        WebView web = tab.web;
+        int width = web.getWidth();
+        int height = web.getHeight();
+        if (width <= 0 || height <= 0) return;
+        try {
+            float scale = Math.min(360f / width, 640f / height);
+            if (scale > 1f) scale = 1f;
+            int outWidth = Math.max(1, Math.round(width * scale));
+            int outHeight = Math.max(1, Math.round(height * scale));
+            Bitmap bitmap = Bitmap.createBitmap(outWidth, outHeight,
+                    Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            canvas.scale(scale, scale);
+            web.draw(canvas);
+            if (tab.preview != null && tab.preview != bitmap) {
+                tab.preview.recycle();
+            }
+            tab.preview = bitmap;
+        } catch (Exception ignored) {
+        }
+    }
+
     /** Saves state and destroys the WebView so inactive tabs use no RAM. */
     private void hibernate(Tab tab) {
         if (tab == null || tab.web == null) return;
+        capturePreview(tab);
         if (tab.web.getUrl() != null) tab.url = tab.web.getUrl();
         if (tab.web.getTitle() != null) tab.title = tab.web.getTitle();
         Bundle state = new Bundle();
@@ -795,6 +970,10 @@ public class MainActivity extends Activity {
         tab.noHistory = false;
         tab.sourceHtml = null;
         tab.sourceBase = null;
+        if (tab.preview != null) {
+            tab.preview.recycle();
+            tab.preview = null;
+        }
         if (tab.web != null) {
             content.removeView(tab.web);
             tab.web.destroy();
@@ -1058,6 +1237,9 @@ public class MainActivity extends Activity {
                 view.evaluateJavascript(AdBlock.COSMETIC_JS, null);
             }
             injectNightMode(tab);
+            view.postDelayed(() -> {
+                if (tab.web == view) capturePreview(tab);
+            }, 350);
             if (tab == currentTab()) {
                 loading = false;
                 progress.setVisibility(View.GONE);
@@ -1098,6 +1280,34 @@ public class MainActivity extends Activity {
         @Override
         public void onReceivedTitle(WebView view, String title) {
             if (title != null) tab.title = title;
+        }
+
+        @Override
+        public void onReceivedIcon(WebView view, Bitmap icon) {
+            if (icon == null) return;
+            try {
+                Bitmap scaled = icon;
+                if (icon.getWidth() > 96 || icon.getHeight() > 96) {
+                    scaled = Bitmap.createScaledBitmap(icon, 96, 96, true);
+                }
+                if (tab.favicon != null && tab.favicon != scaled) {
+                    tab.favicon.recycle();
+                }
+                tab.favicon = scaled;
+                String host = hostOfUrl(tab.url);
+                if (!host.isEmpty()) {
+                    saveCachedFavicon(host, scaled);
+                    for (Store.Item item : Store.shortcuts(MainActivity.this)) {
+                        if (host.equals(hostOfUrl(item.url))
+                                && homeScroll != null
+                                && homeScroll.getVisibility() == View.VISIBLE) {
+                            refreshHome();
+                            break;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
         }
 
         @Override
@@ -1245,80 +1455,231 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------- menu/lists
 
-    private void showMenu() {
-        Tab tab = currentTab();
-        String desktopLabel = tab != null && tab.desktop
-                ? "Desktop site: On" : "Desktop site: Off";
-        String[] items = {
-                "New tab", "New incognito tab", "Restore closed tab",
-                "Bookmarks", "History", "Downloads", "Add bookmark",
-                desktopLabel, "Find in page", "View source",
-                "Resource sniffer", "Scan QR code", "Save page",
-                "Share", "Copy link", "User agent",
-                "Clear browsing data", "Settings"
-        };
-        new AlertDialog.Builder(this)
-                .setTitle(tab != null && tab.incognito ? "Menu (Incognito)" : "Menu")
-                .setItems(items, (dialog, which) -> {
-                    switch (which) {
-                        case 0: openInNewTab(null, false); break;
-                        case 1: openInNewTab(null, true); break;
-                        case 2: restoreClosedTab(); break;
-                        case 3: showBookmarks(); break;
-                        case 4: showHistory(); break;
-                        case 5: openDownloads(); break;
-                        case 6: addCurrentBookmark(); break;
-                        case 7: toggleDesktop(); break;
-                        case 8:
-                            findBar.setVisibility(View.VISIBLE);
-                            findField.requestFocus();
-                            break;
-                        case 9: viewSource(); break;
-                        case 10: showSniffer(); break;
-                        case 11:
-                            startActivityForResult(new Intent(this, QrActivity.class),
-                                    REQUEST_QR);
-                            break;
-                        case 12: savePage(); break;
-                        case 13: shareCurrent(); break;
-                        case 14:
-                            if (tab != null) copyText(tab.url);
-                            break;
-                        case 15: chooseUserAgent(); break;
-                        case 16: showClearData(); break;
-                        case 17:
-                            startActivity(new Intent(this, SettingsActivity.class));
-                            break;
-                        default: break;
-                    }
-                })
-                .show();
+    private static final class MenuEntry {
+        final int icon;
+        final String label;
+        final String state;
+        final Runnable action;
+
+        MenuEntry(int icon, String label, String state, Runnable action) {
+            this.icon = icon;
+            this.label = label;
+            this.state = state;
+            this.action = action;
+        }
     }
 
-    /** Full-screen tab overview: 2-column grid of cards, like Chrome/Via. */
+    /** Bottom-sheet menu: 4-column grid of icon + label items. */
+    private void showMenu() {
+        Tab tab = currentTab();
+        boolean adBlock = prefs.getBoolean(Store.KEY_AD_BLOCK, true);
+        boolean desktop = tab != null && tab.desktop;
+
+        Dialog dialog = new Dialog(this,
+                android.R.style.Theme_Material_Light_NoActionBar);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable rootBg = new GradientDrawable();
+        rootBg.setShape(GradientDrawable.RECTANGLE);
+        rootBg.setCornerRadii(new float[]{
+                dp(24), dp(24), dp(24), dp(24), 0, 0, 0, 0});
+        rootBg.setColor(Color.WHITE);
+        root.setBackground(rootBg);
+        root.setPadding(dp(14), dp(10), dp(14), dp(18));
+
+        View handle = new View(this);
+        GradientDrawable handleBg = new GradientDrawable();
+        handleBg.setShape(GradientDrawable.RECTANGLE);
+        handleBg.setCornerRadius(dp(999));
+        handleBg.setColor(Color.rgb(209, 213, 219));
+        handle.setBackground(handleBg);
+        LinearLayout.LayoutParams handleParams =
+                new LinearLayout.LayoutParams(dp(44), dp(5));
+        handleParams.gravity = Gravity.CENTER_HORIZONTAL;
+        handleParams.setMargins(0, 0, 0, dp(12));
+        root.addView(handle, handleParams);
+
+        TextView heading = new TextView(this);
+        heading.setText(tab != null && tab.incognito ? "Menu - Incognito" : "Menu");
+        heading.setTextSize(17);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        heading.setTextColor(Color.BLACK);
+        heading.setPadding(dp(6), 0, 0, dp(10));
+        root.addView(heading);
+
+        List<MenuEntry> items = new ArrayList<>();
+        items.add(new MenuEntry(R.drawable.ic_plus, "New tab", null,
+                () -> openInNewTab(null, false)));
+        items.add(new MenuEntry(R.drawable.ic_incognito, "Incognito", null,
+                () -> openInNewTab(null, true)));
+        items.add(new MenuEntry(R.drawable.ic_restore, "Restore", null,
+                this::restoreClosedTab));
+        items.add(new MenuEntry(R.drawable.ic_bookmark, "Bookmarks", null,
+                this::showBookmarks));
+        items.add(new MenuEntry(R.drawable.ic_clock, "History", null,
+                this::showHistory));
+        items.add(new MenuEntry(R.drawable.ic_download, "Downloads", null,
+                this::openDownloads));
+        items.add(new MenuEntry(R.drawable.ic_star, "Add bookmark", null,
+                this::addCurrentBookmark));
+        items.add(new MenuEntry(R.drawable.ic_monitor, "Desktop site",
+                desktop ? "On" : "Off", this::toggleDesktop));
+        items.add(new MenuEntry(R.drawable.ic_shield, "Ad blocker",
+                adBlock ? "On" : "Off", this::toggleAdBlock));
+        items.add(new MenuEntry(R.drawable.ic_search, "Find in page", null, () -> {
+            findBar.setVisibility(View.VISIBLE);
+            findField.requestFocus();
+        }));
+        items.add(new MenuEntry(R.drawable.ic_code, "View source", null,
+                this::viewSource));
+        items.add(new MenuEntry(R.drawable.ic_eye, "Resource sniffer", null,
+                this::showSniffer));
+        items.add(new MenuEntry(R.drawable.ic_qr, "QR scan", null,
+                () -> startActivityForResult(
+                        new Intent(this, QrActivity.class), REQUEST_QR)));
+        items.add(new MenuEntry(R.drawable.ic_save, "Save page", null,
+                this::savePage));
+        items.add(new MenuEntry(R.drawable.ic_share, "Share", null,
+                this::shareCurrent));
+        items.add(new MenuEntry(R.drawable.ic_link, "Copy link", null, () -> {
+            Tab current = currentTab();
+            if (current != null) copyText(current.url);
+        }));
+        items.add(new MenuEntry(R.drawable.ic_id, "User agent", null,
+                this::chooseUserAgent));
+        items.add(new MenuEntry(R.drawable.ic_trash, "Clear data", null,
+                this::showClearData));
+        items.add(new MenuEntry(R.drawable.ic_gear, "Settings", null,
+                () -> startActivity(new Intent(this, SettingsActivity.class))));
+
+        GridLayout grid = new GridLayout(this);
+        grid.setColumnCount(4);
+        for (MenuEntry item : items) {
+            grid.addView(menuCell(item, dialog), menuCellParams());
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(grid);
+        root.addView(scroll);
+
+        dialog.setContentView(root);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.BOTTOM);
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
+        dialog.show();
+    }
+
+    private GridLayout.LayoutParams menuCellParams() {
+        GridLayout.LayoutParams params = new GridLayout.LayoutParams();
+        params.width = 0;
+        params.height = GridLayout.LayoutParams.WRAP_CONTENT;
+        params.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+        params.setMargins(dp(2), dp(6), dp(2), dp(6));
+        return params;
+    }
+
+    private LinearLayout menuCell(MenuEntry item, Dialog dialog) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        cell.setPadding(dp(2), dp(6), dp(2), dp(6));
+
+        FrameLayout circle = new FrameLayout(this);
+        GradientDrawable circleBg = new GradientDrawable();
+        circleBg.setShape(GradientDrawable.OVAL);
+        boolean active = "On".equals(item.state);
+        circleBg.setColor(active ? Color.BLACK : Color.rgb(243, 244, 246));
+        circle.setBackground(circleBg);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(item.icon);
+        if (active) icon.setColorFilter(Color.WHITE);
+        icon.setPadding(dp(13), dp(13), dp(13), dp(13));
+        circle.addView(icon, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        cell.addView(circle, new LinearLayout.LayoutParams(dp(52), dp(52)));
+
+        TextView label = new TextView(this);
+        label.setText(item.state == null
+                ? item.label : item.label + " " + item.state);
+        label.setTextSize(11);
+        label.setMaxLines(2);
+        label.setGravity(Gravity.CENTER);
+        label.setTextColor(Color.rgb(17, 17, 17));
+        label.setPadding(0, dp(6), 0, 0);
+        cell.addView(label);
+
+        cell.setOnClickListener(v -> {
+            dialog.dismiss();
+            item.action.run();
+        });
+        return cell;
+    }
+
+    private void toggleAdBlock() {
+        boolean now = !prefs.getBoolean(Store.KEY_AD_BLOCK, true);
+        prefs.edit().putBoolean(Store.KEY_AD_BLOCK, now).apply();
+        Toast.makeText(this, now ? "Ad blocker on" : "Ad blocker off",
+                Toast.LENGTH_SHORT).show();
+        Tab tab = currentTab();
+        if (tab != null && tab.web != null && !tab.home) tab.web.reload();
+    }
+
+    /** Full-screen tab overview: Normal / Incognito sections, 9:16 cards
+     *  with real page previews, like a normal browser. */
     private void showTabs() {
+        capturePreview(currentTab());
+        Tab current = currentTab();
+        overviewIncognito = current != null && current.incognito;
+
         Dialog dialog = new Dialog(this,
                 android.R.style.Theme_Material_Light_NoActionBar);
         tabOverviewDialog = dialog;
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.WHITE);
+        tabOverviewRoot = new LinearLayout(this);
+        tabOverviewRoot.setOrientation(LinearLayout.VERTICAL);
 
+        // Segmented control: Normal | Incognito
+        LinearLayout segmentWrap = new LinearLayout(this);
+        segmentWrap.setOrientation(LinearLayout.HORIZONTAL);
+        segmentWrap.setGravity(Gravity.CENTER_VERTICAL);
+        segmentWrap.setPadding(dp(16), dp(14), dp(16), dp(4));
+        LinearLayout segment = new LinearLayout(this);
+        segment.setOrientation(LinearLayout.HORIZONTAL);
+        GradientDrawable segmentBg = new GradientDrawable();
+        segmentBg.setShape(GradientDrawable.RECTANGLE);
+        segmentBg.setCornerRadius(dp(999));
+        segmentBg.setColor(Color.rgb(229, 231, 235));
+        segment.setBackground(segmentBg);
+        segment.setPadding(dp(4), dp(4), dp(4), dp(4));
+        tabNormalSegment = segmentButton(false);
+        tabNormalSegment.setOnClickListener(v -> {
+            overviewIncognito = false;
+            rebuildTabOverview();
+        });
+        tabIncognitoSegment = segmentButton(true);
+        tabIncognitoSegment.setOnClickListener(v -> {
+            overviewIncognito = true;
+            rebuildTabOverview();
+        });
+        segment.addView(tabNormalSegment, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        segment.addView(tabIncognitoSegment, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        segmentWrap.addView(segment, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        tabOverviewRoot.addView(segmentWrap);
+
+        // Header actions: Restore | New | Close, as icon+label pills.
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(16), dp(10), dp(8), dp(10));
-
-        tabOverviewTitle = new TextView(this);
-        tabOverviewTitle.setTextSize(18);
-        tabOverviewTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        tabOverviewTitle.setTextColor(Color.BLACK);
-        header.addView(tabOverviewTitle, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button restore = headerButton("Restore");
-        restore.setOnClickListener(v -> {
+        header.setPadding(dp(16), dp(8), dp(16), dp(10));
+        tabRestorePill = pillButton(R.drawable.ic_restore, "Restore");
+        tabRestorePill.setOnClickListener(v -> {
             if (closedTabs.isEmpty()) {
                 Toast.makeText(this, "No closed tab", Toast.LENGTH_SHORT).show();
             } else {
@@ -1326,37 +1687,34 @@ public class MainActivity extends Activity {
                 restoreClosedTab();
             }
         });
-        header.addView(restore);
-
-        Button incognito = headerButton("Incognito");
-        incognito.setOnClickListener(v -> {
+        header.addView(tabRestorePill);
+        View spacer = new View(this);
+        header.addView(spacer, new LinearLayout.LayoutParams(
+                0, 1, 1f));
+        tabNewPill = pillButton(R.drawable.ic_plus, "New tab");
+        tabNewPill.setOnClickListener(v -> {
             dialog.dismiss();
-            openInNewTab(null, true);
+            openInNewTab(null, overviewIncognito);
         });
-        header.addView(incognito);
+        header.addView(tabNewPill);
+        LinearLayout closePill = pillButton(R.drawable.ic_close, "Close");
+        closePill.setOnClickListener(v -> dialog.dismiss());
+        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        closeParams.setMargins(dp(8), 0, 0, 0);
+        header.addView(closePill, closeParams);
+        tabOverviewRoot.addView(header);
 
-        Button newTab = headerButton("+ New");
-        newTab.setOnClickListener(v -> {
-            dialog.dismiss();
-            openInNewTab(null, false);
-        });
-        header.addView(newTab);
-
-        ImageButton close = iconButton(R.drawable.ic_close, "Close tabs overview");
-        close.setOnClickListener(v -> dialog.dismiss());
-        header.addView(close);
-        root.addView(header);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.rgb(243, 244, 246));
+        tabOverviewScroll = new ScrollView(this);
         tabOverviewGrid = new GridLayout(this);
         tabOverviewGrid.setColumnCount(2);
-        tabOverviewGrid.setPadding(dp(8), dp(8), dp(8), dp(16));
-        scroll.addView(tabOverviewGrid);
-        root.addView(scroll, new LinearLayout.LayoutParams(
+        tabOverviewGrid.setPadding(dp(10), dp(4), dp(10), dp(20));
+        tabOverviewScroll.addView(tabOverviewGrid);
+        tabOverviewRoot.addView(tabOverviewScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        dialog.setContentView(root);
+        dialog.setContentView(tabOverviewRoot);
         Window window = dialog.getWindow();
         if (window != null) {
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1367,121 +1725,226 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
-    private Button headerButton(String text) {
-        Button button = new Button(this);
-        button.setText(text);
-        button.setTextSize(13);
-        button.setAllCaps(false);
-        button.setTextColor(Color.BLACK);
+    private TextView segmentButton(boolean incognitoSide) {
+        TextView button = new TextView(this);
+        button.setGravity(Gravity.CENTER);
+        button.setTextSize(14);
+        button.setTypeface(Typeface.DEFAULT_BOLD);
+        button.setPadding(dp(10), dp(9), dp(10), dp(9));
         return button;
+    }
+
+    private void styleSegment(TextView button, boolean selected,
+                              boolean darkTheme, String label) {
+        button.setText(label);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(999));
+        if (selected) {
+            bg.setColor(darkTheme ? Color.WHITE : Color.BLACK);
+            button.setTextColor(darkTheme ? Color.BLACK : Color.WHITE);
+        } else {
+            bg.setColor(Color.TRANSPARENT);
+            button.setTextColor(darkTheme
+                    ? Color.rgb(209, 213, 219) : Color.rgb(55, 65, 81));
+        }
+        button.setBackground(bg);
+    }
+
+    /** Clean icon+label pill button used in the tab overview header. */
+    private LinearLayout pillButton(int icon, String label) {
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(dp(14), dp(9), dp(14), dp(9));
+        ImageView image = new ImageView(this);
+        image.setImageResource(icon);
+        image.setTag("pillIcon");
+        pill.addView(image, new LinearLayout.LayoutParams(dp(17), dp(17)));
+        TextView text = new TextView(this);
+        text.setText(label);
+        text.setTextSize(13);
+        text.setTypeface(Typeface.DEFAULT_BOLD);
+        text.setPadding(dp(7), 0, 0, 0);
+        text.setTag("pillLabel");
+        pill.addView(text);
+        return pill;
+    }
+
+    private void stylePill(LinearLayout pill, boolean darkTheme,
+                           boolean primary, String label) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(dp(999));
+        int fg;
+        if (primary) {
+            bg.setColor(darkTheme ? Color.WHITE : Color.BLACK);
+            fg = darkTheme ? Color.BLACK : Color.WHITE;
+        } else {
+            bg.setColor(darkTheme
+                    ? Color.rgb(55, 65, 81) : Color.rgb(243, 244, 246));
+            fg = darkTheme ? Color.WHITE : Color.BLACK;
+        }
+        pill.setBackground(bg);
+        for (int i = 0; i < pill.getChildCount(); i++) {
+            View child = pill.getChildAt(i);
+            if (child instanceof ImageView) {
+                ((ImageView) child).setColorFilter(fg);
+            } else if (child instanceof TextView) {
+                TextView text = (TextView) child;
+                text.setTextColor(fg);
+                if (label != null) text.setText(label);
+            }
+        }
+    }
+
+    private int countTabs(boolean incognito) {
+        int count = 0;
+        for (Tab tab : tabs) if (tab.incognito == incognito) count++;
+        return count;
     }
 
     private void rebuildTabOverview() {
         if (tabOverviewGrid == null) return;
-        tabOverviewTitle.setText("Tabs (" + tabs.size() + ")");
+        boolean dark = overviewIncognito;
+        int bgColor = dark ? Color.rgb(17, 24, 39) : Color.rgb(243, 244, 246);
+        tabOverviewRoot.setBackgroundColor(bgColor);
+        tabOverviewScroll.setBackgroundColor(bgColor);
+        styleSegment(tabNormalSegment, !dark, dark,
+                "Normal (" + countTabs(false) + ")");
+        styleSegment(tabIncognitoSegment, dark, dark,
+                "Incognito (" + countTabs(true) + ")");
+        stylePill(tabRestorePill, dark, false, "Restore");
+        tabRestorePill.setVisibility(
+                closedTabs.isEmpty() ? View.GONE : View.VISIBLE);
+        stylePill(tabNewPill, dark, true,
+                dark ? "New incognito" : "New tab");
+        // Close pill is the last header child after Restore/spacer/New.
+        LinearLayout header = (LinearLayout) tabOverviewRoot.getChildAt(1);
+        stylePill((LinearLayout) header.getChildAt(3), dark, false, "Close");
+
         tabOverviewGrid.removeAllViews();
+        boolean any = false;
         for (int i = 0; i < tabs.size(); i++) {
-            tabOverviewGrid.addView(tabCard(tabs.get(i), i == current),
+            Tab tab = tabs.get(i);
+            if (tab.incognito != overviewIncognito) continue;
+            any = true;
+            tabOverviewGrid.addView(tabCard(tab, i == current, dark),
                     tabCardParams());
+        }
+        if (!any) {
+            TextView empty = new TextView(this);
+            empty.setText(dark
+                    ? "No incognito tabs. Tap New incognito to open one."
+                    : "No normal tabs.");
+            empty.setTextSize(14);
+            empty.setGravity(Gravity.CENTER);
+            empty.setTextColor(dark
+                    ? Color.rgb(209, 213, 219) : Color.rgb(107, 114, 128));
+            empty.setPadding(dp(24), dp(48), dp(24), dp(24));
+            GridLayout.LayoutParams params = new GridLayout.LayoutParams();
+            params.columnSpec = GridLayout.spec(0, 2, 1f);
+            params.width = 0;
+            tabOverviewGrid.addView(empty, params);
         }
     }
 
     private GridLayout.LayoutParams tabCardParams() {
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
+        int cardWidth = (screenWidth - dp(20) - dp(24)) / 2;
+        int cardHeight = cardWidth * 16 / 9;
         GridLayout.LayoutParams params = new GridLayout.LayoutParams();
-        params.width = 0;
-        params.height = GridLayout.LayoutParams.WRAP_CONTENT;
-        params.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+        params.width = cardWidth;
+        params.height = cardHeight;
         params.setMargins(dp(6), dp(6), dp(6), dp(6));
         return params;
     }
 
-    private LinearLayout tabCard(Tab tab, boolean isCurrent) {
+    private LinearLayout tabCard(Tab tab, boolean isCurrent, boolean dark) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(10), dp(8), dp(12));
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setCornerRadius(dp(14));
-        bg.setColor(tab.incognito ? Color.rgb(31, 41, 55) : Color.WHITE);
+        bg.setCornerRadius(dp(16));
+        bg.setColor(dark ? Color.rgb(31, 41, 55) : Color.WHITE);
         bg.setStroke(dp(isCurrent ? 2 : 1),
-                isCurrent ? Color.BLACK : Color.rgb(209, 213, 219));
+                isCurrent ? (dark ? Color.WHITE : Color.BLACK)
+                        : (dark ? Color.rgb(75, 85, 99)
+                                : Color.rgb(229, 231, 235)));
         card.setBackground(bg);
-        int mainColor = tab.incognito ? Color.WHITE : Color.BLACK;
-        int subColor = tab.incognito ? Color.rgb(209, 213, 219)
+        card.setClipToOutline(true);
+        int mainColor = dark ? Color.WHITE : Color.BLACK;
+        int subColor = dark ? Color.rgb(209, 213, 219)
                 : Color.rgb(107, 114, 128);
 
+        // Top bar: favicon, title, close.
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
+        topRow.setPadding(dp(10), dp(8), dp(4), dp(8));
+        ImageView favicon = new ImageView(this);
+        favicon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        if (tab.favicon != null && !tab.favicon.isRecycled()) {
+            favicon.setImageBitmap(tab.favicon);
+        } else if (tab.home) {
+            favicon.setImageResource(R.drawable.ic_home);
+            if (dark) favicon.setColorFilter(Color.WHITE);
+        } else {
+            favicon.setImageResource(R.drawable.ic_globe);
+            if (dark) favicon.setColorFilter(Color.WHITE);
+        }
+        topRow.addView(favicon, new LinearLayout.LayoutParams(dp(18), dp(18)));
         TextView title = new TextView(this);
         title.setText(tab.title == null || tab.title.isEmpty()
                 ? "Home" : tab.title);
-        title.setTextSize(14);
+        title.setTextSize(13);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(mainColor);
-        title.setMaxLines(2);
+        title.setMaxLines(1);
         title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setPadding(dp(8), 0, dp(4), 0);
         topRow.addView(title, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         ImageButton close = iconButton(R.drawable.ic_close, "Close tab");
-        if (tab.incognito) close.setColorFilter(Color.WHITE);
+        if (dark) close.setColorFilter(Color.WHITE);
         close.setOnClickListener(v -> {
             int index = tabs.indexOf(tab);
             if (index >= 0) closeTab(index);
             rebuildTabOverview();
         });
-        topRow.addView(close, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        topRow.addView(close, new LinearLayout.LayoutParams(dp(34), dp(34)));
         card.addView(topRow);
 
-        // Preview placeholder with the site initial (tabs hibernate, so
-        // there is no live screenshot to show).
-        TextView preview = new TextView(this);
-        String host = hostOf(tab);
-        preview.setText(host.isEmpty() ? "N"
-                : host.substring(0, 1).toUpperCase());
-        preview.setTextSize(30);
-        preview.setTypeface(Typeface.DEFAULT_BOLD);
-        preview.setGravity(Gravity.CENTER);
-        preview.setTextColor(subColor);
+        // Site preview filling the rest of the 9:16 card.
+        FrameLayout previewWrap = new FrameLayout(this);
         GradientDrawable previewBg = new GradientDrawable();
         previewBg.setShape(GradientDrawable.RECTANGLE);
-        previewBg.setCornerRadius(dp(10));
-        previewBg.setColor(tab.incognito ? Color.rgb(55, 65, 81)
+        previewBg.setColor(dark ? Color.rgb(17, 24, 39)
                 : Color.rgb(243, 244, 246));
-        preview.setBackground(previewBg);
-        LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(76));
-        previewParams.setMargins(0, dp(8), dp(4), dp(8));
-        card.addView(preview, previewParams);
-
-        TextView url = new TextView(this);
-        url.setText(tab.home ? "Home page" : tab.url);
-        url.setTextSize(12);
-        url.setTextColor(subColor);
-        url.setMaxLines(1);
-        url.setEllipsize(TextUtils.TruncateAt.END);
-        card.addView(url);
-
-        if (tab.incognito || isCurrent) {
-            TextView badge = new TextView(this);
-            badge.setText(tab.incognito ? "Incognito" : "Current tab");
-            badge.setTextSize(11);
-            badge.setTypeface(Typeface.DEFAULT_BOLD);
-            badge.setTextColor(tab.incognito ? Color.BLACK : Color.WHITE);
-            badge.setGravity(Gravity.CENTER);
-            GradientDrawable badgeBg = new GradientDrawable();
-            badgeBg.setShape(GradientDrawable.RECTANGLE);
-            badgeBg.setCornerRadius(dp(999));
-            badgeBg.setColor(tab.incognito ? Color.WHITE : Color.BLACK);
-            badge.setBackground(badgeBg);
-            badge.setPadding(dp(10), dp(3), dp(10), dp(3));
-            LinearLayout.LayoutParams badgeParams =
-                    new LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT);
-            badgeParams.setMargins(0, dp(8), 0, 0);
-            card.addView(badge, badgeParams);
+        previewWrap.setBackground(previewBg);
+        ImageView preview = new ImageView(this);
+        if (tab.home) {
+            preview.setImageResource(R.drawable.logo);
+            preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            preview.setPadding(dp(18), dp(18), dp(18), dp(18));
+        } else if (tab.preview != null && !tab.preview.isRecycled()) {
+            preview.setImageBitmap(tab.preview);
+            preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        } else if (tab.favicon != null && !tab.favicon.isRecycled()) {
+            preview.setImageBitmap(tab.favicon);
+            preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            preview.setPadding(dp(42), dp(42), dp(42), dp(42));
+        } else {
+            preview.setImageResource(R.drawable.ic_globe);
+            preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            preview.setPadding(dp(48), dp(48), dp(48), dp(48));
+            if (dark) preview.setColorFilter(Color.WHITE);
         }
+        previewWrap.addView(preview, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        card.addView(previewWrap, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         card.setOnClickListener(v -> {
             int index = tabs.indexOf(tab);

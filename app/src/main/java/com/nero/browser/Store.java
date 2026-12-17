@@ -174,19 +174,36 @@ public final class Store {
 
     // ---- home shortcuts ----
 
+    /** Home shortcuts are only what the user added. No default sites.
+     *  Migration: installs from older versions were seeded with a fixed
+     *  default set (Google/YouTube/Facebook/Wikipedia/GitHub/DuckDuckGo);
+     *  if the saved list is still exactly that set, clear it once so the
+     *  home screen starts clean. Any user edit keeps the list. */
     public static List<Item> shortcuts(Context context) {
         if (!prefs(context).contains(KEY_SHORTCUTS)) {
-            List<Item> defaults = new ArrayList<>();
-            defaults.add(new Item("Google", "https://www.google.com", 0));
-            defaults.add(new Item("YouTube", "https://www.youtube.com", 0));
-            defaults.add(new Item("Facebook", "https://www.facebook.com", 0));
-            defaults.add(new Item("Wikipedia", "https://en.wikipedia.org", 0));
-            defaults.add(new Item("GitHub", "https://github.com", 0));
-            defaults.add(new Item("DuckDuckGo", "https://duckduckgo.com", 0));
-            writeList(context, KEY_SHORTCUTS, defaults);
-            return defaults;
+            writeList(context, KEY_SHORTCUTS, new ArrayList<>());
+            return new ArrayList<>();
         }
-        return readList(context, KEY_SHORTCUTS);
+        List<Item> items = readList(context, KEY_SHORTCUTS);
+        String[] oldDefaults = {
+                "https://www.google.com", "https://www.youtube.com",
+                "https://www.facebook.com", "https://en.wikipedia.org",
+                "https://github.com", "https://duckduckgo.com"
+        };
+        if (items.size() == oldDefaults.length) {
+            boolean untouched = true;
+            for (int i = 0; i < oldDefaults.length; i++) {
+                if (!oldDefaults[i].equals(items.get(i).url)) {
+                    untouched = false;
+                    break;
+                }
+            }
+            if (untouched) {
+                writeList(context, KEY_SHORTCUTS, new ArrayList<>());
+                return new ArrayList<>();
+            }
+        }
+        return items;
     }
 
     public static void saveShortcuts(Context context, List<Item> items) {
