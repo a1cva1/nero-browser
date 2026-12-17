@@ -93,7 +93,6 @@ import androidx.work.Constraints;
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.NetworkType;
 import androidx.work.PeriodicWorkRequest;
-import androidx.work.PeriodicWorkRequestBuilder;
 import androidx.work.WorkManager;
 
 /**
@@ -1314,7 +1313,7 @@ public class MainActivity extends Activity {
     private void scheduleFilterUpdates() {
         try {
             PeriodicWorkRequest request =
-                    new PeriodicWorkRequestBuilder<>(FilterUpdateWorker.class,
+                    new PeriodicWorkRequest.Builder(FilterUpdateWorker.class,
                             7, TimeUnit.DAYS)
                             .setConstraints(new Constraints.Builder()
                                     .setRequiredNetworkType(NetworkType.CONNECTED)
