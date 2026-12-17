@@ -91,7 +91,7 @@ public class SettingsActivity extends Activity {
         body.addView(toggleRow("JavaScript", Store.KEY_JAVASCRIPT, true));
         body.addView(toggleRow("Load images", Store.KEY_LOAD_IMAGES, true));
         body.addView(toggleRow("Night mode", Store.KEY_NIGHT_MODE, false));
-        body.addView(toggleRow("Third-party cookies", Store.KEY_THIRD_PARTY_COOKIES, true));
+        body.addView(toggleRow("Third-party cookies", Store.KEY_THIRD_PARTY_COOKIES, false));
         body.addView(toggleRow("Clear browsing data on exit", Store.KEY_CLEAR_ON_EXIT, false));
 
         label(body, "Text size");

@@ -43,6 +43,7 @@ import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -80,6 +81,20 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import androidx.webkit.ProfileStore;
+import androidx.webkit.ServiceWorkerClientCompat;
+import androidx.webkit.ServiceWorkerControllerCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import androidx.work.Constraints;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.NetworkType;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.PeriodicWorkRequestBuilder;
+import androidx.work.WorkManager;
 
 /**
  * NERO Browser main screen. One live WebView at a time; inactive tabs keep
@@ -105,6 +120,17 @@ public class MainActivity extends Activity {
         Bitmap preview = null;
         Bitmap favicon = null;
         final LinkedHashSet<String> resources = new LinkedHashSet<>();
+        // Ads blocked on the current page (reset on each main-frame load).
+        final AtomicInteger blockedCount = new AtomicInteger(0);
+        // True after the user chose "Continue anyway" on a certificate
+        // error for sslErrorUrl; the lock icon must not show for it.
+        boolean sslError = false;
+        String sslErrorUrl = null;
+        // Host the user typed as a bare host (upgraded to https by
+        // normalizeInput); only this host may offer an HTTP fallback.
+        String pendingHttpsFallbackHost = null;
+        // Host already offered the HTTP fallback in this tab (once only).
+        String httpsFallbackWarnedHost = null;
     }
 
     private final List<Tab> tabs = new ArrayList<>();
@@ -138,6 +164,11 @@ public class MainActivity extends Activity {
     private ImageButton tabCloseButton;
     private boolean overviewIncognito = false;
     private final Set<String> faviconDownloads = new HashSet<>();
+    // Host from the most recent normalizeInput bare-host upgrade; consumed
+    // by loadInCurrentTab/openInNewTab into Tab.pendingHttpsFallbackHost.
+    private String lastTypedBareHost = null;
+    // One shared-data warning per session on devices without multi-profile.
+    private boolean incognitoSharedToastShown = false;
 
     // ------------------------------------------------------------------ setup
 
@@ -148,6 +179,11 @@ public class MainActivity extends Activity {
         // Ad blocker defaults OFF; one-time migration for old installs.
         Store.adBlockEnabled(prefs);
         AdBlock.init(this);
+        // No incognito tabs exist yet: wipe any incognito profile left
+        // behind by a killed process so a new session starts clean.
+        deleteIncognitoProfile();
+        installServiceWorkerBlocker();
+        scheduleFilterUpdates();
         buildUi();
 
         String intentUrl = intentUrl(getIntent());
@@ -214,6 +250,7 @@ public class MainActivity extends Activity {
                 tab.web = null;
             }
         }
+        if (isFinishing()) deleteIncognitoProfile();
         super.onDestroy();
     }
 
@@ -689,8 +726,14 @@ public class MainActivity extends Activity {
     private String hostOfUrl(String url) {
         if (url == null) return "";
         try {
-            String host = Uri.parse(normalizeInput(url)).getHost();
-            return host == null ? "" : host.toLowerCase();
+            // Parse directly (adding a scheme for bare hosts) instead of
+            // normalizeInput, whose bare-host tracking must only reflect
+            // what the user actually typed.
+            String lower = url.toLowerCase(Locale.ROOT);
+            String parseable = (lower.startsWith("http://")
+                    || lower.startsWith("https://")) ? url : "https://" + url;
+            String host = Uri.parse(parseable).getHost();
+            return host == null ? "" : host.toLowerCase(Locale.ROOT);
         } catch (Exception e) {
             return "";
         }
@@ -811,6 +854,13 @@ public class MainActivity extends Activity {
     private void openInNewTab(String url, boolean incognito) {
         Tab tab = new Tab();
         tab.incognito = incognito;
+        if (incognito) warnIncognitoSharedData();
+        // Consume any typed bare host so it cannot leak into a later tab.
+        if (url != null && lastTypedBareHost != null
+                && lastTypedBareHost.equals(hostOfUrl(url))) {
+            tab.pendingHttpsFallbackHost = lastTypedBareHost;
+        }
+        lastTypedBareHost = null;
         tab.desktop = prefs.getBoolean(Store.KEY_DESKTOP_DEFAULT, false);
         if (url != null) {
             tab.home = false;
@@ -856,9 +906,34 @@ public class MainActivity extends Activity {
             closing.favicon.recycle();
             closing.favicon = null;
         }
-        if (closing.incognito) clearSessionCookies();
-        closedTabs.add(closing);
-        while (closedTabs.size() > 20) closedTabs.remove(0);
+        if (closing.incognito) {
+            boolean anyIncognitoLeft = false;
+            for (Tab tab : tabs) {
+                if (tab.incognito) {
+                    anyIncognitoLeft = true;
+                    break;
+                }
+            }
+            if (!anyIncognitoLeft) {
+                if (multiProfileSupported()) {
+                    // Delete the whole incognito profile (cookies, storage).
+                    // Do NOT clearSessionCookies here: that acts on the
+                    // normal profile and would log the user out there.
+                    deleteIncognitoProfile();
+                } else {
+                    clearSessionCookies();
+                }
+            } else if (!multiProfileSupported()) {
+                // No separate profile: keep the old behavior of clearing
+                // session cookies when an incognito tab closes.
+                clearSessionCookies();
+            }
+        }
+        // Incognito tabs are never restorable.
+        if (!closing.incognito) {
+            closedTabs.add(closing);
+            while (closedTabs.size() > 20) closedTabs.remove(0);
+        }
         if (tabs.isEmpty()) {
             Tab fresh = new Tab();
             tabs.add(fresh);
@@ -1000,6 +1075,12 @@ public class MainActivity extends Activity {
     private void loadInCurrentTab(String url) {
         Tab tab = currentTab();
         if (tab == null) return;
+        // Only a bare host the user just typed (upgraded to https by
+        // normalizeInput) may later offer the insecure HTTP fallback.
+        tab.pendingHttpsFallbackHost = (lastTypedBareHost != null
+                && lastTypedBareHost.equals(hostOfUrl(url)))
+                ? lastTypedBareHost : null;
+        lastTypedBareHost = null;
         if (HOME_URL.equals(url)) {
             showHome(tab);
             return;
@@ -1040,6 +1121,10 @@ public class MainActivity extends Activity {
      *  never be forced into an https:// redirect. */
     private String normalizeInput(String text) {
         String input = text.trim();
+        // Track typed bare hosts for the HTTPS-first fallback warning;
+        // every other input (explicit scheme, search) clears it, so an
+        // explicitly typed https:// URL never offers an HTTP fallback.
+        lastTypedBareHost = null;
         if (input.isEmpty()) return HOME_URL;
         if (HOME_URL.equals(input)) return HOME_URL;
         String lower = input.toLowerCase(Locale.ROOT);
@@ -1049,7 +1134,10 @@ public class MainActivity extends Activity {
                 || lower.startsWith("file:")) {
             return input;
         }
-        if (looksLikeHost(input)) return "https://" + input;
+        if (looksLikeHost(input)) {
+            lastTypedBareHost = hostOfUrl(input);
+            return "https://" + input;
+        }
         return Store.searchUrl(this, input);
     }
 
@@ -1112,7 +1200,8 @@ public class MainActivity extends Activity {
             }
             addressBar.setText(shown);
         }
-        boolean secure = tab.url != null && tab.url.startsWith("https://");
+        boolean secure = tab.url != null && tab.url.startsWith("https://")
+                && !tab.sslError;
         lockIcon.setImageResource(secure ? R.drawable.ic_lock : R.drawable.ic_globe);
         lockIcon.setAlpha(tab.home ? 0.4f : 1f);
         reloadButton.setImageResource(loading ? R.drawable.ic_close
@@ -1152,8 +1241,102 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- WebView
 
+    private void deleteIncognitoProfile() {
+        if (!multiProfileSupported()) return;
+        try {
+            ProfileStore.getInstance().deleteProfile("incognito");
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** The cookie manager for a tab's profile. CookieManager.getInstance()
+     *  is the default (normal) profile only. */
+    private CookieManager cookieManagerFor(Tab tab) {
+        if (tab != null && tab.incognito && multiProfileSupported()) {
+            try {
+                return ProfileStore.getInstance()
+                        .getOrCreateProfile("incognito").getCookieManager();
+            } catch (Exception ignored) {
+            }
+        }
+        return CookieManager.getInstance();
+    }
+
+    private boolean multiProfileSupported() {
+        try {
+            return WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** On devices without WebView multi-profile support, incognito tabs
+     *  share cookies/site data with normal browsing; say so once. */
+    private void warnIncognitoSharedData() {
+        if (incognitoSharedToastShown || multiProfileSupported()) return;
+        incognitoSharedToastShown = true;
+        Toast.makeText(this,
+                "Incognito: cookies and site data are shared with normal "
+                        + "browsing on this device",
+                Toast.LENGTH_LONG).show();
+    }
+
+    /** Block ad requests made by service workers too. The page URL is not
+     *  known here, so the per-site allowlist cannot apply to these. */
+    private void installServiceWorkerBlocker() {
+        try {
+            if (!WebViewFeature.isFeatureSupported(
+                    WebViewFeature.SERVICE_WORKER_BASIC_USAGE)) {
+                return;
+            }
+            ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(
+                    new ServiceWorkerClientCompat() {
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(
+                                WebResourceRequest request) {
+                            String url = request.getUrl() == null ? null
+                                    : request.getUrl().toString();
+                            if (url != null && Store.adBlockEnabled(prefs)
+                                    && AdBlock.isBlocked(url, null, false, false)) {
+                                return new WebResourceResponse("text/plain",
+                                        "utf-8",
+                                        new ByteArrayInputStream(new byte[0]));
+                            }
+                            return null;
+                        }
+                    });
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Weekly filter-list update in the background (network required).
+     *  The worker itself checks whether the ad blocker is enabled. */
+    private void scheduleFilterUpdates() {
+        try {
+            PeriodicWorkRequest request =
+                    new PeriodicWorkRequestBuilder<>(FilterUpdateWorker.class,
+                            7, TimeUnit.DAYS)
+                            .setConstraints(new Constraints.Builder()
+                                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                                    .build())
+                            .build();
+            WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+                    "nero-filter-update", ExistingPeriodicWorkPolicy.KEEP, request);
+        } catch (Exception ignored) {
+        }
+    }
+
     private WebView createWebView(Tab tab) {
         WebView web = new WebView(this);
+        // Incognito tabs get their own WebView profile (separate cookies
+        // and site data), set before any settings or content load. This
+        // also reapplies when a hibernated incognito tab is recreated.
+        if (tab.incognito && multiProfileSupported()) {
+            try {
+                WebViewCompat.setProfile(web, "incognito");
+            } catch (Exception ignored) {
+            }
+        }
         web.setLayoutParams(new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
@@ -1189,9 +1372,10 @@ public class MainActivity extends Activity {
         settings.setLoadWithOverviewMode(tab.desktop);
         web.setInitialScale(0);
         settings.setTextZoom(prefs.getInt(Store.KEY_TEXT_SIZE, 100));
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportMultipleWindows(true);
-        settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        // Popups only from a real user gesture (see onCreateWindow).
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
         settings.setCacheMode(tab.incognito
                 ? WebSettings.LOAD_NO_CACHE : WebSettings.LOAD_DEFAULT);
@@ -1201,10 +1385,10 @@ public class MainActivity extends Activity {
         String ua = tab.desktop ? Store.DESKTOP_UA : Store.userAgentFor(this, preset);
         settings.setUserAgentString(ua);
 
-        CookieManager cookies = CookieManager.getInstance();
+        CookieManager cookies = cookieManagerFor(tab);
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(web,
-                prefs.getBoolean(Store.KEY_THIRD_PARTY_COOKIES, true));
+                prefs.getBoolean(Store.KEY_THIRD_PARTY_COOKIES, false));
     }
 
     /** Forces a desktop-width viewport so responsive sites render their
@@ -1251,7 +1435,10 @@ public class MainActivity extends Activity {
             if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
                 tab.resources.add(url);
                 if (Store.adBlockEnabled(prefs)
-                        && AdBlock.isBlocked(url)) {
+                        && AdBlock.isBlocked(url, tab.url,
+                                request.isForMainFrame(),
+                                Store.isAdAllowlisted(prefs, hostOfUrl(tab.url)))) {
+                    tab.blockedCount.incrementAndGet();
                     return new WebResourceResponse("text/plain", "utf-8",
                             new ByteArrayInputStream(new byte[0]));
                 }
@@ -1282,6 +1469,13 @@ public class MainActivity extends Activity {
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
             tab.url = url;
             tab.home = false;
+            tab.blockedCount.set(0);
+            // A certificate error the user continued past belongs to one
+            // URL; navigating anywhere else clears the warning state.
+            if (url == null || !url.equals(tab.sslErrorUrl)) {
+                tab.sslError = false;
+                tab.sslErrorUrl = null;
+            }
             if (tab == currentTab()) {
                 loading = true;
                 progress.setVisibility(View.VISIBLE);
@@ -1306,8 +1500,9 @@ public class MainActivity extends Activity {
                 Store.addHistory(MainActivity.this, tab.title, url);
             }
             if (tab.desktop) injectDesktopViewport(tab);
-            if (Store.adBlockEnabled(prefs)) {
-                view.evaluateJavascript(AdBlock.COSMETIC_JS, null);
+            if (Store.adBlockEnabled(prefs)
+                    && !Store.isAdAllowlisted(prefs, hostOfUrl(url))) {
+                view.evaluateJavascript(AdBlock.cosmeticJs(), null);
             }
             injectNightMode(tab);
             view.postDelayed(() -> {
@@ -1323,13 +1518,88 @@ public class MainActivity extends Activity {
         @Override
         public void onReceivedSslError(WebView view, SslErrorHandler handler,
                                        SslError error) {
+            String errorUrl = error == null ? null : error.getUrl();
+            String reason;
+            switch (error == null ? -1 : error.getPrimaryError()) {
+                case SslError.SSL_EXPIRED:
+                    reason = "certificate expired";
+                    break;
+                case SslError.SSL_IDMISMATCH:
+                    reason = "hostname mismatch";
+                    break;
+                case SslError.SSL_NOTYETVALID:
+                    reason = "certificate not yet valid";
+                    break;
+                case SslError.SSL_UNTRUSTED:
+                    reason = "untrusted certificate authority";
+                    break;
+                case SslError.SSL_DATE_INVALID:
+                    reason = "certificate date invalid";
+                    break;
+                case SslError.SSL_INVALID:
+                    reason = "invalid certificate";
+                    break;
+                default:
+                    reason = "certificate error";
+                    break;
+            }
+            // Safe choice first: "Go back" is the negative (default)
+            // button and dismissing the dialog also cancels the load.
             new AlertDialog.Builder(MainActivity.this)
                     .setTitle("Certificate problem")
-                    .setMessage("The security certificate for this site could not be "
-                            + "verified. Continue anyway?")
-                    .setPositiveButton("Continue", (dialog, which) -> handler.proceed())
-                    .setNegativeButton("Go back", (dialog, which) -> handler.cancel())
+                    .setMessage("The security certificate for "
+                            + (errorUrl == null ? "this site" : errorUrl)
+                            + " could not be verified (" + reason + "). "
+                            + "Someone could be intercepting your connection. "
+                            + "Go back to stay safe.")
+                    .setNegativeButton("Go back",
+                            (dialog, which) -> handler.cancel())
+                    .setPositiveButton("Continue anyway", (dialog, which) -> {
+                        tab.sslError = true;
+                        tab.sslErrorUrl = errorUrl;
+                        handler.proceed();
+                        if (tab == currentTab()) updateChrome();
+                    })
                     .setOnCancelListener(dialog -> handler.cancel())
+                    .show();
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request,
+                                    WebResourceError error) {
+            super.onReceivedError(view, request, error);
+            if (request == null || !request.isForMainFrame()
+                    || request.getUrl() == null || error == null) {
+                return;
+            }
+            int code = error.getErrorCode();
+            if (code != ERROR_CONNECT && code != ERROR_HOST_LOOKUP
+                    && code != ERROR_TIMEOUT
+                    && code != ERROR_FAILED_SSL_HANDSHAKE) {
+                return;
+            }
+            String failingUrl = request.getUrl().toString();
+            if (!failingUrl.startsWith("https://")) return;
+            String host = hostOfUrl(failingUrl);
+            // Only for a bare host the user typed (upgraded to https by
+            // normalizeInput), and only once per host in this tab. An
+            // explicitly typed https:// URL never offers HTTP.
+            if (host.isEmpty() || !host.equals(tab.pendingHttpsFallbackHost)
+                    || host.equals(tab.httpsFallbackWarnedHost)) {
+                return;
+            }
+            tab.httpsFallbackWarnedHost = host;
+            final String httpUrl = "http://" + failingUrl.substring("https://".length());
+            new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Secure connection failed")
+                    .setMessage("Could not load the secure (HTTPS) version of "
+                            + host + ". Load the insecure HTTP version instead? "
+                            + "Information sent over HTTP is not encrypted.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Load HTTP", (dialog, which) -> {
+                        tab.pendingHttpsFallbackHost = null;
+                        if (tab.web != null) tab.web.loadUrl(httpUrl);
+                    })
                     .show();
         }
     }
@@ -1406,6 +1676,8 @@ public class MainActivity extends Activity {
         @Override
         public boolean onCreateWindow(WebView view, boolean isDialog,
                                       boolean isUserGesture, android.os.Message resultMsg) {
+            // No automatic popups: only a real tap may open a new tab.
+            if (!isUserGesture) return false;
             Tab popup = new Tab();
             popup.incognito = tab.incognito;
             popup.desktop = tab.desktop;
@@ -1596,14 +1868,22 @@ public class MainActivity extends Activity {
         items.add(new MenuEntry(R.drawable.ic_monitor, "Desktop site",
                 desktop ? "On" : "Off", this::toggleDesktop));
         items.add(new MenuEntry(R.drawable.ic_shield, "Ad blocker",
-                adBlock ? "On" : "Off", this::toggleAdBlock));
+                adBlock && tab != null
+                        ? "On \u00b7 " + tab.blockedCount.get()
+                        : (adBlock ? "On" : "Off"),
+                this::toggleAdBlock));
+        String currentHost = tab == null || tab.home ? "" : hostOfUrl(tab.url);
+        boolean adsAllowed = !currentHost.isEmpty()
+                && Store.isAdAllowlisted(prefs, currentHost);
+        items.add(new MenuEntry(R.drawable.ic_eye, "Allow ads on this site",
+                adsAllowed ? "On" : "Off", this::toggleAdAllowlist));
         items.add(new MenuEntry(R.drawable.ic_search, "Find in page", null, () -> {
             findBar.setVisibility(View.VISIBLE);
             findField.requestFocus();
         }));
         items.add(new MenuEntry(R.drawable.ic_code, "View source", null,
                 this::viewSource));
-        items.add(new MenuEntry(R.drawable.ic_eye, "Resource sniffer", null,
+        items.add(new MenuEntry(R.drawable.ic_list, "Resource sniffer", null,
                 this::showSniffer));
         items.add(new MenuEntry(R.drawable.ic_qr, "QR scan", null,
                 () -> startActivityForResult(
@@ -1688,7 +1968,7 @@ public class MainActivity extends Activity {
         FrameLayout circle = new FrameLayout(this);
         GradientDrawable circleBg = new GradientDrawable();
         circleBg.setShape(GradientDrawable.OVAL);
-        boolean active = "On".equals(item.state);
+        boolean active = item.state != null && item.state.startsWith("On");
         circleBg.setColor(active ? Color.BLACK : Color.rgb(243, 244, 246));
         circle.setBackground(circleBg);
         ImageView icon = new ImageView(this);
@@ -1724,6 +2004,21 @@ public class MainActivity extends Activity {
                 Toast.LENGTH_SHORT).show();
         Tab tab = currentTab();
         if (tab != null && tab.web != null && !tab.home) tab.web.reload();
+    }
+
+    private void toggleAdAllowlist() {
+        Tab tab = currentTab();
+        String host = tab == null || tab.home ? "" : hostOfUrl(tab.url);
+        if (host.isEmpty()) {
+            Toast.makeText(this, "Open a site first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean now = !Store.isAdAllowlisted(prefs, host);
+        Store.setAdAllowlisted(prefs, host, now);
+        Toast.makeText(this,
+                now ? "Ads allowed on " + host : "Ads blocked on " + host,
+                Toast.LENGTH_SHORT).show();
+        if (tab.web != null && !tab.home) tab.web.reload();
     }
 
     /** Full-screen tab overview: Normal / Incognito sections, 9:16 cards
@@ -2615,6 +2910,27 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             return;
         }
+        String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
+        String host = hostOfUrl(url);
+        StringBuilder message = new StringBuilder();
+        message.append(fileName);
+        if (!host.isEmpty()) message.append("\nFrom: ").append(host);
+        if (fileName != null
+                && fileName.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            message.append("\n\nWarning: APK files can install apps. "
+                    + "Only install files from sources you trust.");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Download file?")
+                .setMessage(message.toString())
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Download", (dialog, which) ->
+                        startDownload(url, userAgent, contentDisposition, mimeType))
+                .show();
+    }
+
+    private void startDownload(String url, String userAgent,
+                               String contentDisposition, String mimeType) {
         try {
             DownloadManager.Request request =
                     new DownloadManager.Request(Uri.parse(url));
@@ -2622,7 +2938,7 @@ public class MainActivity extends Activity {
             request.setTitle(fileName);
             request.setDescription(url);
             if (mimeType != null) request.setMimeType(mimeType);
-            String cookie = CookieManager.getInstance().getCookie(url);
+            String cookie = cookieManagerFor(currentTab()).getCookie(url);
             if (cookie != null) request.addRequestHeader("Cookie", cookie);
             if (userAgent != null) request.addRequestHeader("User-Agent", userAgent);
             request.setNotificationVisibility(

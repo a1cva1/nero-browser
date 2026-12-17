@@ -8,7 +8,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /** All persistence: settings, bookmarks, history, home shortcuts. */
 public final class Store {
@@ -28,6 +31,7 @@ public final class Store {
     public static final String KEY_TEXT_SIZE = "text_size";
     public static final String KEY_CLEAR_ON_EXIT = "clear_on_exit";
     public static final String KEY_THIRD_PARTY_COOKIES = "third_party_cookies";
+    public static final String KEY_AD_ALLOWLIST = "ad_allowlist";
 
     private static final String KEY_BOOKMARKS = "bookmarks";
     private static final String KEY_HISTORY = "history";
@@ -86,6 +90,37 @@ public final class Store {
             return false;
         }
         return prefs.getBoolean(KEY_AD_BLOCK, false);
+    }
+
+    /** Hosts where the user allowed ads (ad blocker skips these sites).
+     *  Stored as a StringSet of normalized hosts: lowercase, no "www.". */
+    public static boolean isAdAllowlisted(SharedPreferences prefs, String host) {
+        String normalized = normalizeAllowlistHost(host);
+        if (normalized.isEmpty()) return false;
+        Set<String> hosts = prefs.getStringSet(KEY_AD_ALLOWLIST, null);
+        return hosts != null && hosts.contains(normalized);
+    }
+
+    public static void setAdAllowlisted(SharedPreferences prefs, String host,
+                                        boolean allowed) {
+        String normalized = normalizeAllowlistHost(host);
+        if (normalized.isEmpty()) return;
+        Set<String> current = prefs.getStringSet(KEY_AD_ALLOWLIST, null);
+        // Copy: the set returned by getStringSet must not be modified.
+        Set<String> hosts = current == null ? new HashSet<>() : new HashSet<>(current);
+        if (allowed) {
+            hosts.add(normalized);
+        } else {
+            hosts.remove(normalized);
+        }
+        prefs.edit().putStringSet(KEY_AD_ALLOWLIST, hosts).apply();
+    }
+
+    private static String normalizeAllowlistHost(String host) {
+        if (host == null) return "";
+        String normalized = host.trim().toLowerCase(Locale.ROOT);
+        if (normalized.startsWith("www.")) normalized = normalized.substring(4);
+        return normalized;
     }
 
     /** Record the user's own ad-blocker choice (menu or Settings). */
